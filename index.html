@@ -90,6 +90,7 @@ const LibraryIcon = (p) => <Icon size={p.size} color={p.color} path={<><path d="
 const PasteIcon = (p) => <Icon size={p.size} color={p.color} path={<><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><rect x="8" y="2" width="8" height="4" rx="1" ry="1"/></>} />;
 const CameraIcon = (p) => <Icon size={p.size} color={p.color} path={<><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/></>} />;
 const StarIcon = (p) => <Icon size={p.size} color={p.color} fill={p.fill || 'none'} path={<polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/>} />;
+const CloudIcon = (p) => <Icon size={p.size} color={p.color} path={<path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/>} />;
 
 // ⚠️ OCR 云端识别 API Key（OCR.space 免费版，每月 25000 次）
 // 如需更换：去 https://ocr.space/ocrapi/freekey 用邮箱注册，把下面的 key 替换掉
@@ -98,6 +99,15 @@ const STORAGE_KEY = 'korean_notes_v4';
 const CUSTOM_LIB_KEY = 'korean_custom_library_v1';
 const BACKUP_REMINDER_KEY = 'korean_notes_last_backup_reminder';
 const BACKUP_INTERVAL_DAYS = 7;
+
+// ============ 云同步（手机/电脑互相同步） ============
+// 同一份前端代码可能部署在 Vercel（电脑用）和 GitHub Pages（手机用）两个域名下，
+// 所以统一打到 Vercel 上的后端接口；如果就运行在 Vercel 本身上，用相对路径即可（同源，无需 CORS）。
+const SYNC_API_URL = (location.hostname.endsWith('.vercel.app') || location.hostname === 'localhost')
+  ? '/api/sync'
+  : 'https://mermaidnotebook.vercel.app/api/sync';
+const SYNC_CODE_KEY = 'korean_notebook_sync_code';
+const SYNC_POLL_INTERVAL = 20000; // 20 秒轮询一次，捕捉另一台设备的改动
 
 const SOURCES = [
   { id: 'duolingo', label: '多邻国', icon: BookOpenIcon, color: '#58CC02' },
@@ -835,6 +845,149 @@ function KoreanNotebook() {
     lsSet(getStorageKeys(notebookId).libKey, JSON.stringify(customLib));
   }, [customLib, loading, notebookId]);
 
+  // ---------- 云同步 ----------
+  const [syncCode, setSyncCode] = useState(() => {
+    try { return localStorage.getItem(SYNC_CODE_KEY) || ''; } catch (e) { return ''; }
+  });
+  const [showSyncModal, setShowSyncModal] = useState(false);
+  const [syncCodeInput, setSyncCodeInput] = useState('');
+  const [syncStatus, setSyncStatus] = useState('idle'); // idle | syncing | synced | error
+  const [syncMessage, setSyncMessage] = useState('');
+  const [lastSyncedLabel, setLastSyncedLabel] = useState('');
+  const lastSyncedAtRef = useRef(0);
+  const applyingRemoteRef = useRef(false);
+  const syncPushTimerRef = useRef(null);
+
+  const buildSyncSnapshot = () => {
+    // 收集两个笔记本的数据：当前激活的笔记本直接用 React state（最新），
+    // 没在用的那个笔记本从 localStorage 读（它的数据只会在那里）。
+    const snapshot = { notebooks: {}, activeNotebookId: notebookId, updatedAt: Date.now() };
+    NOTEBOOKS.forEach(n => {
+      if (n.id === notebookId) {
+        snapshot.notebooks[n.id] = { notes, customLib };
+      } else {
+        const keys = getStorageKeys(n.id);
+        try {
+          const r = lsGet(keys.notesKey);
+          const lib = lsGet(keys.libKey);
+          snapshot.notebooks[n.id] = {
+            notes: r ? JSON.parse(r.value) : [],
+            customLib: lib ? JSON.parse(lib.value) : {},
+          };
+        } catch (e) {
+          snapshot.notebooks[n.id] = { notes: [], customLib: {} };
+        }
+      }
+    });
+    return snapshot;
+  };
+
+  const applySyncSnapshot = (snapshot) => {
+    if (!snapshot || !snapshot.notebooks) return;
+    applyingRemoteRef.current = true;
+    NOTEBOOKS.forEach(n => {
+      const data = snapshot.notebooks[n.id];
+      if (!data) return;
+      const keys = getStorageKeys(n.id);
+      lsSet(keys.notesKey, JSON.stringify(data.notes || []));
+      lsSet(keys.libKey, JSON.stringify(data.customLib || {}));
+      if (n.id === notebookId) {
+        setNotes(data.notes || []);
+        setCustomLib(data.customLib || {});
+      }
+    });
+    lastSyncedAtRef.current = snapshot.updatedAt || Date.now();
+    setLastSyncedLabel(new Date(lastSyncedAtRef.current).toLocaleTimeString());
+    setTimeout(() => { applyingRemoteRef.current = false; }, 300);
+  };
+
+  const pushToCloud = async () => {
+    if (!syncCode) return;
+    setSyncStatus('syncing');
+    try {
+      const snapshot = buildSyncSnapshot();
+      const res = await fetch(SYNC_API_URL + '?code=' + encodeURIComponent(syncCode), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(snapshot),
+      });
+      const j = await res.json();
+      if (!res.ok || !j.ok) throw new Error((j && j.error) || '同步失败');
+      lastSyncedAtRef.current = snapshot.updatedAt;
+      setLastSyncedLabel(new Date(snapshot.updatedAt).toLocaleTimeString());
+      setSyncStatus('synced');
+      setSyncMessage('');
+    } catch (e) {
+      setSyncStatus('error');
+      setSyncMessage(String((e && e.message) || e));
+    }
+  };
+
+  const pullFromCloud = async (opts) => {
+    const silent = opts && opts.silent;
+    if (!syncCode) return;
+    if (!silent) setSyncStatus('syncing');
+    try {
+      const res = await fetch(SYNC_API_URL + '?code=' + encodeURIComponent(syncCode));
+      const j = await res.json();
+      if (!res.ok || !j.ok) throw new Error((j && j.error) || '同步失败');
+      if (j.exists && j.data && (j.data.updatedAt || 0) > lastSyncedAtRef.current) {
+        applySyncSnapshot(j.data);
+      }
+      if (!silent) { setSyncStatus('synced'); setSyncMessage(''); }
+    } catch (e) {
+      if (!silent) { setSyncStatus('error'); setSyncMessage(String((e && e.message) || e)); }
+    }
+  };
+
+  const pullFromCloudRef = useRef(pullFromCloud);
+  pullFromCloudRef.current = pullFromCloud;
+
+  const connectSyncCode = (code) => {
+    const trimmed = (code || '').trim();
+    if (!trimmed) return;
+    try { localStorage.setItem(SYNC_CODE_KEY, trimmed); } catch (e) {}
+    setSyncCode(trimmed);
+  };
+
+  const generateSyncCode = () => {
+    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    let code = '';
+    for (let i = 0; i < 6; i++) code += chars[Math.floor(Math.random() * chars.length)];
+    return code;
+  };
+
+  const disconnectSync = () => {
+    try { localStorage.removeItem(SYNC_CODE_KEY); } catch (e) {}
+    setSyncCode('');
+    setSyncStatus('idle');
+    setSyncMessage('');
+  };
+
+  useEffect(() => {
+    if (!syncCode) return;
+    pullFromCloudRef.current({ silent: true });
+    const iv = setInterval(() => pullFromCloudRef.current({ silent: true }), SYNC_POLL_INTERVAL);
+    const onVis = () => { if (document.visibilityState === 'visible') pullFromCloudRef.current({ silent: true }); };
+    document.addEventListener('visibilitychange', onVis);
+    window.addEventListener('focus', onVis);
+    return () => {
+      clearInterval(iv);
+      document.removeEventListener('visibilitychange', onVis);
+      window.removeEventListener('focus', onVis);
+    };
+  }, [syncCode]);
+
+  useEffect(() => {
+    if (loading) return;
+    if (!syncCode) return;
+    if (applyingRemoteRef.current) return;
+    if (syncPushTimerRef.current) clearTimeout(syncPushTimerRef.current);
+    syncPushTimerRef.current = setTimeout(() => { pushToCloud(); }, 1500);
+    return () => { if (syncPushTimerRef.current) clearTimeout(syncPushTimerRef.current); };
+  }, [notes, customLib, loading, syncCode]);
+  // ---------- 云同步结束 ----------
+
   useEffect(() => {
     if (editingId) return;
     if (typeManuallySet.current) return;
@@ -1331,6 +1484,9 @@ function KoreanNotebook() {
             <button onClick={handleExport} disabled={notes.length === 0} style={{ background: '#FFFFFF', border: '1px solid #E8DFD0', padding: '8px 12px', borderRadius: 10, fontSize: 13, color: '#4A3F2A', cursor: notes.length === 0 ? 'not-allowed' : 'pointer', opacity: notes.length === 0 ? 0.5 : 1, display: 'flex', alignItems: 'center', gap: 6 }}>
               <DownloadIcon size={14} />备份
             </button>
+            <button onClick={() => setShowSyncModal(true)} style={{ background: '#FFFFFF', border: '1px solid ' + (syncStatus === 'error' ? '#E8A0A0' : '#E8DFD0'), padding: '8px 12px', borderRadius: 10, fontSize: 13, color: syncStatus === 'error' ? '#A03030' : '#4A3F2A', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 6 }}>
+              <CloudIcon size={14} />{!syncCode ? '云同步' : syncStatus === 'syncing' ? '同步中…' : syncStatus === 'error' ? '同步出错' : '已同步'}
+            </button>
             <input ref={fileInputRef} type="file" accept=".json" onChange={handleImportFile} style={{ display: 'none' }} />
             <input ref={ocrFileInputRef} type="file" accept="image/*" multiple onChange={handleOcrFile} style={{ display: 'none' }} />
           </div>
@@ -1492,7 +1648,7 @@ function KoreanNotebook() {
         )}
       </main>
 
-      {!showForm && !showImportModal && !showLibInfo && !showOcrModal && (
+      {!showForm && !showImportModal && !showLibInfo && !showOcrModal && !showSyncModal && (
         <>
           <button onClick={handleOcrClick}
             style={{ position: 'fixed', bottom: 32, left: 32, width: 52, height: 52, borderRadius: '50%', background: '#5B8DEF', color: '#FAF7F2', border: 'none', cursor: 'pointer', boxShadow: '0 6px 18px rgba(91, 141, 239, 0.3)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 100 }}
@@ -1672,6 +1828,59 @@ function KoreanNotebook() {
                 &nbsp;&nbsp;&nbsp;让 Claude 帮你替换进代码即可
               </div>
             </div>
+          </div>
+        </div>
+      )}
+
+      {showSyncModal && (
+        <div style={{ position: 'fixed', inset: 0, background: 'rgba(44, 36, 22, 0.4)', backdropFilter: 'blur(4px)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 200, padding: 20 }} onClick={() => setShowSyncModal(false)}>
+          <div style={{ background: '#FAF7F2', borderRadius: 20, padding: 28, width: '100%', maxWidth: 440 }} onClick={(e) => e.stopPropagation()}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
+              <h2 style={{ fontFamily: nb.fontFamily, fontSize: 20, margin: 0, color: '#2C2416' }}>云同步</h2>
+              <button onClick={() => setShowSyncModal(false)} style={{ background: 'transparent', border: 'none', cursor: 'pointer', color: '#8B6F47' }}><XIcon size={22} /></button>
+            </div>
+
+            {!syncCode ? (
+              <div style={{ fontSize: 14, color: '#4A3F2A', lineHeight: 1.7 }}>
+                <div style={{ marginBottom: 14 }}>
+                  输入一个「同步码」，在手机和电脑上都填同一个，两边的笔记就会自动互相同步。
+                </div>
+                <input
+                  type="text"
+                  value={syncCodeInput}
+                  onChange={(e) => setSyncCodeInput(e.target.value.toUpperCase())}
+                  placeholder="例如 ABC123"
+                  style={{ width: '100%', padding: '10px 12px', border: '2px solid #E8DFD0', background: '#FFFFFF', borderRadius: 10, fontSize: 16, letterSpacing: 2, fontFamily: 'monospace', color: '#2C2416', boxSizing: 'border-box', marginBottom: 12 }}
+                />
+                <div style={{ display: 'flex', gap: 8, marginBottom: 16 }}>
+                  <button className="btn-ghost" style={{ flex: 1 }} onClick={() => setSyncCodeInput(generateSyncCode())}>随机生成</button>
+                  <button className="btn-primary" style={{ flex: 1 }} onClick={() => { connectSyncCode(syncCodeInput); setSyncCodeInput(''); }} disabled={!syncCodeInput.trim()}>开启同步</button>
+                </div>
+                <div style={{ fontSize: 12, color: '#8B6F47' }}>
+                  提示：同步码相当于密码，建议用随机生成的一串，不要用太简单的词，也别告诉别人。
+                </div>
+              </div>
+            ) : (
+              <div style={{ fontSize: 14, color: '#4A3F2A', lineHeight: 1.7 }}>
+                <div style={{ marginBottom: 14 }}>
+                  当前同步码：
+                  <div style={{ fontFamily: 'monospace', fontSize: 20, letterSpacing: 3, color: '#2C2416', background: '#FFFFFF', border: '1px solid #E8DFD0', borderRadius: 10, padding: '8px 12px', marginTop: 6, display: 'inline-block' }}>
+                    {syncCode}
+                  </div>
+                </div>
+                <div style={{ fontSize: 13, color: '#8B6F47', marginBottom: 14 }}>
+                  在另一台设备上打开这个网页，输入同样的同步码即可自动同步。
+                </div>
+                <div style={{ fontSize: 13, marginBottom: 14 }}>
+                  状态：{syncStatus === 'syncing' ? '正在同步…' : syncStatus === 'error' ? ('同步失败 · ' + syncMessage) : (lastSyncedLabel ? ('已同步 · ' + lastSyncedLabel) : '尚未同步，保存一下笔记或点击下方按钮试试')}
+                </div>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <button className="btn-ghost" style={{ flex: 1 }} onClick={() => pullFromCloud()}>立即拉取</button>
+                  <button className="btn-ghost" style={{ flex: 1 }} onClick={() => pushToCloud()}>立即推送</button>
+                </div>
+                <button onClick={disconnectSync} style={{ marginTop: 12, background: 'transparent', border: 'none', color: '#A03030', fontSize: 13, cursor: 'pointer', padding: 0 }}>停止同步</button>
+              </div>
+            )}
           </div>
         </div>
       )}
