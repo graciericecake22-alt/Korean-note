@@ -1056,31 +1056,8 @@ function KoreanNotebook() {
     }
   };
 
-  const handleImportLibrary = () => {
-    if (!importText.trim()) return;
-    try {
-      let text = importText.trim();
-      const match = text.match(/```(?:json)?\s*([\s\S]*?)```/);
-      if (match) text = match[1].trim();
-      const data = JSON.parse(text);
-      let added = 0, updated = 0;
-      const newLib = { ...customLib };
-      for (const [word, examples] of Object.entries(data)) {
-        if (!Array.isArray(examples)) continue;
-        const valid = examples.filter(e => e && e.ko && e.zh).map(e => ({
-          ko: String(e.ko), zh: String(e.zh), scene: String(e.scene || ''),
-        }));
-        if (valid.length === 0) continue;
-        if (newLib[word]) updated++; else added++;
-        newLib[word] = valid;
-      }
-      setCustomLib(newLib);
-      setImportText('');
-      setShowImportModal(false);
-      alert('扩展成功！新增 ' + added + ' 个词，更新 ' + updated + ' 个词。');
-    } catch (e) {
-      alert('导入失败：JSON 格式不正确');
-    }
+  const handleImportPaste = () => {
+    if (importText.trim()) importJsonText(importText);
   };
 
   // ============ OCR Functions ============
@@ -1347,43 +1324,73 @@ function KoreanNotebook() {
 
   const handleImportClick = () => fileInputRef.current?.click();
 
+  // Merge a notes backup (array, or { notes: [...] }). Returns false if the user cancels.
+  const importNotes = (data) => {
+    const imported = Array.isArray(data) ? data : data.notes;
+    if (!Array.isArray(data) && data.notebookId && data.notebookId !== notebookId) {
+      const fromLabel = data.notebookName || data.notebookId;
+      const toLabel = nb.label;
+      const proceed = window.confirm(
+        '这份备份来自「' + fromLabel + '」，当前是「' + toLabel + '」，继续导入可能会混入不同语言的笔记。是否仍要导入？'
+      );
+      if (!proceed) return false;
+    }
+    const map = new Map(notes.map(n => [n.id, n]));
+    let added = 0, updated = 0;
+    imported.forEach(n => {
+      if (!n || !n.id || !n.korean) return;
+      const ex = map.get(n.id);
+      // Ensure starred field exists
+      const note = { ...n, starred: n.starred || false };
+      if (!ex) { map.set(n.id, note); added++; }
+      else if ((n.updatedAt || 0) > (ex.updatedAt || 0)) { map.set(n.id, note); updated++; }
+    });
+    const merged = Array.from(map.values()).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+    setNotes(merged);
+    if (data.customLibrary) {
+      setCustomLib({ ...customLib, ...data.customLibrary });
+    }
+    alert('导入成功！新增 ' + added + ' 条笔记，更新 ' + updated + ' 条。');
+    return true;
+  };
+
+  // Accepts pasted or file text: either a notes backup or Claude example sentences.
+  const importJsonText = (raw) => {
+    try {
+      let text = raw.trim();
+      const match = text.match(/```(?:json)?\s*([\s\S]*?)```/);
+      if (match) text = match[1].trim();
+      const data = JSON.parse(text);
+      if (Array.isArray(data) || Array.isArray(data.notes)) {
+        if (!importNotes(data)) return;
+      } else {
+        let added = 0, updated = 0;
+        const newLib = { ...customLib };
+        for (const [word, examples] of Object.entries(data)) {
+          if (!Array.isArray(examples)) continue;
+          const valid = examples.filter(e => e && e.ko && e.zh).map(e => ({
+            ko: String(e.ko), zh: String(e.zh), scene: String(e.scene || ''),
+          }));
+          if (valid.length === 0) continue;
+          if (newLib[word]) updated++; else added++;
+          newLib[word] = valid;
+        }
+        if (added + updated === 0) throw new Error();
+        setCustomLib(newLib);
+        alert('扩展成功！新增 ' + added + ' 个词，更新 ' + updated + ' 个词。');
+      }
+      setImportText('');
+      setShowImportModal(false);
+    } catch (e) {
+      alert('导入失败：内容不是可识别的 JSON');
+    }
+  };
+
   const handleImportFile = (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
     const reader = new FileReader();
-    reader.onload = (ev) => {
-      try {
-        const data = JSON.parse(ev.target.result);
-        const imported = Array.isArray(data) ? data : data.notes;
-        if (!Array.isArray(imported)) throw new Error();
-        if (!Array.isArray(data) && data.notebookId && data.notebookId !== notebookId) {
-          const fromLabel = data.notebookName || data.notebookId;
-          const toLabel = nb.label;
-          const proceed = window.confirm(
-            '这份备份来自「' + fromLabel + '」，当前是「' + toLabel + '」，继续导入可能会混入不同语言的笔记。是否仍要导入？'
-          );
-          if (!proceed) { e.target.value = ''; return; }
-        }
-        const map = new Map(notes.map(n => [n.id, n]));
-        let added = 0, updated = 0;
-        imported.forEach(n => {
-          if (!n.id || !n.korean) return;
-          const ex = map.get(n.id);
-          // Ensure starred field exists
-          const note = { ...n, starred: n.starred || false };
-          if (!ex) { map.set(n.id, note); added++; }
-          else if ((n.updatedAt || 0) > (ex.updatedAt || 0)) { map.set(n.id, note); updated++; }
-        });
-        const merged = Array.from(map.values()).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
-        setNotes(merged);
-        if (data.customLibrary) {
-          setCustomLib({ ...customLib, ...data.customLibrary });
-        }
-        alert('导入成功！新增 ' + added + ' 条笔记，更新 ' + updated + ' 条。');
-      } catch (err) {
-        alert('导入失败：文件格式不正确');
-      }
-    };
+    reader.onload = (ev) => importJsonText(ev.target.result);
     reader.readAsText(file);
     e.target.value = '';
   };
@@ -1889,19 +1896,20 @@ function KoreanNotebook() {
         <div style={{ position: 'fixed', inset: 0, background: 'rgba(44, 36, 22, 0.4)', backdropFilter: 'blur(4px)', display: 'flex', alignItems: 'flex-end', justifyContent: 'center', zIndex: 200 }} onClick={() => setShowImportModal(false)}>
           <div style={{ background: '#FAF7F2', borderRadius: '24px 24px 0 0', padding: '28px 24px', width: '100%', maxWidth: 600, maxHeight: '85vh', overflowY: 'auto' }} onClick={(e) => e.stopPropagation()}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
-              <h2 style={{ fontFamily: nb.fontFamily, fontSize: 22, margin: 0, color: '#2C2416' }}>导入 Claude 例句</h2>
+              <h2 style={{ fontFamily: nb.fontFamily, fontSize: 22, margin: 0, color: '#2C2416' }}>导入单词 / 例句</h2>
               <button onClick={() => setShowImportModal(false)} style={{ background: 'transparent', border: 'none', cursor: 'pointer', color: '#8B6F47' }}><XIcon size={24} /></button>
             </div>
             <div style={{ fontSize: 14, color: '#4A3F2A', marginBottom: 14, lineHeight: 1.6 }}>
-              把 Claude 返回的 JSON 整段粘贴到下面：
+              把 Claude 给的 JSON（单词或例句都可以）整段粘贴到下面，或直接选择文件：
             </div>
             <textarea value={importText} onChange={(e) => setImportText(e.target.value)}
               placeholder={nb.id === 'thai' ? '例如：&#10;```json&#10;{&#10;  "รัก": [&#10;    {"ko": "รักนะ", "zh": "我爱你。", "scene": "表白"}&#10;  ]&#10;}&#10;```' : '例如：&#10;```json&#10;{&#10;  "사랑": [&#10;    {"ko": "사랑해요.", "zh": "我爱你。", "scene": "表白"}&#10;  ]&#10;}&#10;```'}
               rows={10}
               style={{ width: '100%', padding: 12, border: '2px solid #E8DFD0', background: '#FFFFFF', borderRadius: 12, fontSize: 13, fontFamily: 'monospace', color: '#2C2416', resize: 'vertical' }} />
             <div style={{ display: 'flex', gap: 8, marginTop: 16, justifyContent: 'flex-end' }}>
+              <button className="btn-ghost" style={{ marginRight: 'auto' }} onClick={handleImportClick}>选择文件</button>
               <button className="btn-ghost" onClick={() => { setImportText(''); setShowImportModal(false); }}>取消</button>
-              <button className="btn-primary" onClick={handleImportLibrary} disabled={!importText.trim()}>导入</button>
+              <button className="btn-primary" onClick={handleImportPaste} disabled={!importText.trim()}>导入</button>
             </div>
           </div>
         </div>
