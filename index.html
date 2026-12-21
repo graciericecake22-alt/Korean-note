@@ -1400,6 +1400,13 @@ function KoreanNotebook() {
     lsSet(getStorageKeys(notebookId).backupReminderKey, Date.now().toString());
   };
 
+  // When a note was added: createdAt, or the timestamp its id starts with (older notes).
+  const noteTime = (n) => {
+    if (n.createdAt) return Number(n.createdAt) || 0;
+    const t = parseInt(String(n.id || ''), 10);
+    return Number.isFinite(t) && t > 1e12 ? t : 0;
+  };
+
   const filteredNotes = notes.filter(n => {
     if (showStarredOnly && !n.starred) return false;
     if (activeTab !== 'all' && n.type !== activeTab) return false;
@@ -1409,7 +1416,7 @@ function KoreanNotebook() {
         (n.example || '').toLowerCase().includes(q) || (n.note || '').toLowerCase().includes(q);
     }
     return true;
-  });
+  }).sort((a, b) => noteTime(b) - noteTime(a)); // newest first in every tab
 
   const counts = {
     all: notes.length,
