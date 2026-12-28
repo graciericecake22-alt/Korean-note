@@ -764,16 +764,126 @@ const JyutpingText = ({ text, manual, size = 14, style }) => {
   );
 };
 
-let missingCantoneseVoiceWarned = false;
+// 逐字核对粤拼：橙色的字可以点开换读音，核对或修改后才存进笔记
+const JyutpingEditor = ({ text, value, onChange, fontFamily, fromImport }) => {
+  const jyAuto = autoJyutping(text);
+  const jyManual = (value || '').trim();
+  const jyParts = jyManual ? jyManual.split(/\s+/) : jyAuto.map(x => x.jp);
+  const jyByChar = jyAuto.length > 0 && jyParts.length === jyAuto.length;
+  const jyUnsure = !jyManual && jyAuto.some(x => x.unsure);
+  const jyLink = { background: 'transparent', border: 'none', cursor: 'pointer', padding: '2px 6px', color: '#8B6F47', fontSize: 12 };
+  if (!jyAuto.length && !jyManual) return null;
+  return (
+    <div>
+      <div style={{ fontSize: 12, color: jyUnsure ? '#C2410C' : '#8B6F47', letterSpacing: 1, marginBottom: 6, display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+        <span>{jyManual && fromImport ? '粤拼（来自导入内容，请核对）' : jyManual ? '粤拼（已核对）' : jyUnsure ? '粤拼（橙色的字请核对）' : '粤拼（自动生成）'}</span>
+        <span>
+          {(jyUnsure || (jyManual && fromImport)) && <button type="button" style={jyLink} onClick={() => onChange(jyParts.join(' '))}>确认无误</button>}
+          {jyManual && jyAuto.length > 0 && <button type="button" style={jyLink} onClick={() => onChange('')}>恢复自动</button>}
+        </span>
+      </div>
+      {jyByChar ? (
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+          {jyAuto.map((x, i) => {
+            const cur = jyParts[i];
+            const mark = !jyManual && x.unsure;
+            const opts = x.options.includes(cur) ? x.options : [cur, ...x.options];
+            return (
+              <label key={i} style={{ position: 'relative', textAlign: 'center', padding: '4px 8px', borderRadius: 8, background: mark ? '#FFEDD5' : '#FFFFFF', border: '1px solid ' + (mark ? '#EA580C' : '#E8DFD0') }}>
+                <div style={{ fontSize: 12, color: mark ? '#C2410C' : 'var(--accent-brown)' }}>{cur}</div>
+                <div style={{ fontFamily, fontSize: 17, color: '#2C2416' }}>{x.han}</div>
+                <select aria-label={x.han + ' 的读音'} value={cur}
+                  onChange={(e) => {
+                    let v = e.target.value;
+                    if (v === 'other') {
+                      v = (window.prompt('输入「' + x.han + '」的粤拼（带声调数字），例如 ' + cur, cur) || '').trim().toLowerCase();
+                      if (!v) return;
+                      if (!/^[a-z]+[1-6]$/.test(v)) { window.alert('格式不对，应是字母加声调 1-6，例如 goi1'); return; }
+                    }
+                    onChange(jyParts.map((p, k) => k === i ? v : p).join(' '));
+                  }}
+                  style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', opacity: 0, cursor: 'pointer', fontSize: 16 }}>
+                  {opts.map(o => <option key={o} value={o}>{o}</option>)}
+                  <option value="other">其他…</option>
+                </select>
+              </label>
+            );
+          })}
+        </div>
+      ) : (
+        <input type="text" className="form-input" autoCapitalize="off" autoCorrect="off" value={value} onChange={(e) => onChange(e.target.value)} />
+      )}
+    </div>
+  );
+};
+
+// 粤语朗读。部分 iPhone / iPad 系统不会把粤语语音列给网页，但系统本身能读，
+// 所以列表里找不到时按语言（zh-HK）交给系统；某个语音没有真正开始播放时自动换下一个。
+const isAppleDevice = () => /iPhone|iPad|iPod|Macintosh/.test(navigator.userAgent);
+let cantoneseSpeechId = 0;
+const speakCantonese = (text) => {
+  const synth = window.speechSynthesis;
+  const id = ++cantoneseSpeechId; // 又点了别的喇叭时，旧的重试作废
+  const voices = synth.getVoices();
+  const first = pickCantoneseVoice(voices);
+  const second = first && pickCantoneseVoice(voices.filter(v => v !== first));
+  const attempts = [first, second].filter(Boolean);
+  if (!voices.length || attempts.length || isAppleDevice()) attempts.push(null); // null：由系统按 zh-HK 选
+  if (!attempts.length) {
+    // 其他设备没有粤语女声时，系统可能会用普通话硬读，所以不读
+    window.alert('这台设备没有粤语女声，暂时无法朗读。请在系统设置里添加「粤语（香港）」语音后再试。');
+    return;
+  }
+  const spoken = cleanCantoneseForSpeech(text);
+  const tryNext = (k) => {
+    if (id !== cantoneseSpeechId) return;
+    if (k >= attempts.length) {
+      window.alert('粤语朗读没有成功播放。请检查：\n1. 手机侧边的静音开关已关闭，音量已调高\n2. 系统设置里已下载「粤语（香港）」语音\n然后刷新页面再试。');
+      return;
+    }
+    const voice = attempts[k];
+    const utter = new SpeechSynthesisUtterance(spoken);
+    utter.lang = voice ? voice.lang.replace('_', '-') : 'zh-HK';
+    utter.rate = 0.9;
+    if (voice) utter.voice = voice;
+    let settled = false, timer = null;
+    const fail = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (id !== cantoneseSpeechId) return;
+      synth.cancel();
+      setTimeout(() => tryNext(k + 1), 250);
+    };
+    utter.onstart = utter.onend = () => { settled = true; clearTimeout(timer); };
+    utter.onerror = (e) => {
+      if (id !== cantoneseSpeechId || e.error === 'canceled' || e.error === 'interrupted') { settled = true; clearTimeout(timer); return; }
+      fail();
+    };
+    timer = setTimeout(fail, voice && voice.localService === false ? 5000 : 2500);
+    currentUtterance = utter;
+    synth.speak(utter);
+    if (synth.paused) synth.resume();
+  };
+  // Safari 刚取消上一句就马上读下一句时，新的一句会被一起丢掉，要稍等
+  if (synth.speaking || synth.pending) {
+    synth.cancel();
+    setTimeout(() => tryNext(0), 250);
+  } else {
+    tryNext(0); // 第一次必须在点击的当下直接播放，iPhone 才允许出声
+  }
+};
+
 let currentUtterance = null; // 保留引用，避免朗读中途被浏览器回收
 let missingKoreanVoiceWarned = false;
 
 const speakKorean = (text, lang = 'ko-KR') => {
   if (!text || !window.speechSynthesis) return;
+  if (lang === 'zh-HK') { speakCantonese(text); return; }
+  cantoneseSpeechId++;
   const synth = window.speechSynthesis;
   if (synth.speaking || synth.pending) synth.cancel();
   const isKorean = lang.startsWith('ko');
-  const isCantonese = lang === 'zh-HK';
   const voices = synth.getVoices();
   let matchVoice;
   if (isKorean) {
@@ -787,22 +897,12 @@ const speakKorean = (text, lang = 'ko-KR') => {
     }
     // 找不到合适的语音时不指定，由系统使用默认的韩语语音
     matchVoice = pickKoreanVoice(voices);
-  } else if (isCantonese) {
-    matchVoice = pickCantoneseVoice(voices);
-    if (voices.length && !matchVoice) {
-      // 没有粤语女声时不要用普通话或男声硬读
-      if (!missingCantoneseVoiceWarned) {
-        missingCantoneseVoiceWarned = true;
-        window.alert('这台设备没有粤语女声，暂时无法朗读。请在系统设置里添加「粤语（香港）」语音后再试，iPhone 和 Mac 请选「善怡」。');
-      }
-      return;
-    }
   } else {
     const langPrefix = lang.split('-')[0];
     matchVoice = voices.find(v => v.lang.startsWith(langPrefix));
   }
-  const utter = new SpeechSynthesisUtterance(isKorean ? cleanKoreanForSpeech(text) : isCantonese ? cleanCantoneseForSpeech(text) : text);
-  utter.lang = isCantonese && matchVoice ? matchVoice.lang : lang;
+  const utter = new SpeechSynthesisUtterance(isKorean ? cleanKoreanForSpeech(text) : text);
+  utter.lang = lang;
   utter.rate = 0.9;
   if (matchVoice) utter.voice = matchVoice;
   currentUtterance = utter;
@@ -1557,7 +1657,9 @@ function KoreanNotebook() {
   };
 
   const updateOcrItem = (id, field, value) => {
-    setOcrItems(ocrItems.map(item => item.id === id ? { ...item, [field]: value } : item));
+    // 改了粤语文字，之前核对的粤拼就不再适用
+    const extra = field === 'korean' ? { jyutping: '' } : field === 'jyutping' ? { jyFromImport: false } : {};
+    setOcrItems(items => items.map(item => item.id === id ? { ...item, ...extra, [field]: value } : item));
   };
 
   const toggleOcrItem = (id) => {
@@ -1581,8 +1683,9 @@ function KoreanNotebook() {
       type: item.type,
       korean: item.korean.trim(),
       meaning: item.meaning.trim(),
-      example: '',
-      note: '',
+      example: item.example || '',
+      note: item.note || '',
+      ...(nb.hasJyutping && item.jyutping ? { jyutping: item.jyutping.trim() } : {}),
       source: item.source || 'duolingo',
       starred: item.starred || false,
       createdAt: Date.now(),
@@ -1590,6 +1693,7 @@ function KoreanNotebook() {
     }));
     
     setNotes([...newNotes, ...notes]);
+    if (ocrItems.some(i => i.imported)) setImportText('');
     setOcrItems([]);
     setShowOcrModal(false);
     alert('成功添加 ' + newNotes.length + ' 条笔记！');
@@ -1675,6 +1779,33 @@ function KoreanNotebook() {
       const match = text.match(/```(?:json)?\s*([\s\S]*?)```/);
       if (match) text = match[1].trim();
       const data = JSON.parse(text);
+      const list = Array.isArray(data) ? data : data.notes;
+      // 粤语：Claude 给的新词条先进确认界面核对粤拼；备份文件（带 id）照旧直接导入
+      if (nb.hasJyutping && Array.isArray(list) && list.length && list.every(n => n && !n.id)) {
+        const seen = new Set(notes.map(n => n.type + '|' + n.korean));
+        const items = [];
+        list.forEach((n, i) => {
+          const korean = String(n.korean || n.yue || n.ko || '').trim();
+          if (!korean) return;
+          const type = TYPES.some(t => t.id === n.type) ? n.type : (detectType(korean, nb.id) || 'word');
+          if (seen.has(type + '|' + korean)) return;
+          seen.add(type + '|' + korean);
+          const meaning = String(n.meaning || n.zh || '');
+          items.push({
+            id: 'import_' + Date.now() + '_' + i, imported: true, selected: true, korean, type, meaning,
+            example: String(n.example || ''), note: String(n.note || (type === 'grammar' ? meaning : '')),
+            jyutping: String(n.jyutping || '').trim(), jyFromImport: !!n.jyutping, source: n.source || 'other', starred: !!n.starred,
+          });
+        });
+        if (!items.length) { setImportText(''); setShowImportModal(false); alert('没有新内容：这些词条已经在笔记本里了，或者内容为空。'); return; }
+        setOcrError('');
+        setOcrUsedEngine('');
+        setOcrTotalFiles(0);
+        setOcrItems(items);
+        setShowImportModal(false);
+        setShowOcrModal(true);
+        return;
+      }
       if (Array.isArray(data) || Array.isArray(data.notes)) {
         if (!importNotes(data)) return;
       } else {
@@ -1747,56 +1878,9 @@ function KoreanNotebook() {
   const builtinCount = nb.id === 'korean' ? Object.keys(BUILTIN_LIBRARY).length : 0;
   const customCount = Object.keys(customLib).length;
 
-  // 粤拼自动生成；橙色的字可以点开换读音，核对或修改后才存进这条笔记
-  const jyAuto = nb.hasJyutping ? autoJyutping(form.korean) : [];
-  const jyManual = (form.jyutping || '').trim();
-  const jyParts = jyManual ? jyManual.split(/\s+/) : jyAuto.map(x => x.jp);
-  const jyByChar = jyAuto.length > 0 && jyParts.length === jyAuto.length;
-  const jyUnsure = !jyManual && jyAuto.some(x => x.unsure);
-  const jyLink = { background: 'transparent', border: 'none', cursor: 'pointer', padding: '2px 6px', color: '#8B6F47', fontSize: 12 };
-  const setJyutping = (v) => setForm(f => ({ ...f, jyutping: v }));
-  const jyutpingField = nb.hasJyutping && (jyAuto.length > 0 || jyManual) ? (
-    <div>
-      <div style={{ fontSize: 12, color: jyUnsure ? '#C2410C' : '#8B6F47', letterSpacing: 1, marginBottom: 6, display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-        <span>{jyManual ? '粤拼（已核对）' : jyUnsure ? '粤拼（橙色的字请核对）' : '粤拼（自动生成）'}</span>
-        <span>
-          {jyUnsure && <button type="button" style={jyLink} onClick={() => setJyutping(jyParts.join(' '))}>确认无误</button>}
-          {jyManual && jyAuto.length > 0 && <button type="button" style={jyLink} onClick={() => setJyutping('')}>恢复自动</button>}
-        </span>
-      </div>
-      {jyByChar ? (
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-          {jyAuto.map((x, i) => {
-            const cur = jyParts[i];
-            const mark = !jyManual && x.unsure;
-            const opts = x.options.includes(cur) ? x.options : [cur, ...x.options];
-            return (
-              <label key={i} style={{ position: 'relative', textAlign: 'center', padding: '4px 8px', borderRadius: 8, background: mark ? '#FFEDD5' : '#FFFFFF', border: '1px solid ' + (mark ? '#EA580C' : '#E8DFD0') }}>
-                <div style={{ fontSize: 12, color: mark ? '#C2410C' : 'var(--accent-brown)' }}>{cur}</div>
-                <div style={{ fontFamily: nb.fontFamily, fontSize: 17, color: '#2C2416' }}>{x.han}</div>
-                <select aria-label={x.han + ' 的读音'} value={cur}
-                  onChange={(e) => {
-                    let v = e.target.value;
-                    if (v === 'other') {
-                      v = (window.prompt('输入「' + x.han + '」的粤拼（带声调数字），例如 ' + cur, cur) || '').trim().toLowerCase();
-                      if (!v) return;
-                      if (!/^[a-z]+[1-6]$/.test(v)) { window.alert('格式不对，应是字母加声调 1-6，例如 goi1'); return; }
-                    }
-                    setJyutping(jyParts.map((p, k) => k === i ? v : p).join(' '));
-                  }}
-                  style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', opacity: 0, cursor: 'pointer', fontSize: 16 }}>
-                  {opts.map(o => <option key={o} value={o}>{o}</option>)}
-                  <option value="other">其他…</option>
-                </select>
-              </label>
-            );
-          })}
-        </div>
-      ) : (
-        <input type="text" className="form-input" autoCapitalize="off" autoCorrect="off" value={form.jyutping} onChange={(e) => setJyutping(e.target.value)} />
-      )}
-    </div>
-  ) : null;
+  const jyutpingField = nb.hasJyutping
+    ? <JyutpingEditor text={form.korean} value={form.jyutping} onChange={(v) => setForm(f => ({ ...f, jyutping: v }))} fontFamily={nb.fontFamily} />
+    : null;
 
   if (loading) {
     return (
@@ -2058,7 +2142,7 @@ function KoreanNotebook() {
           <div style={{ background: '#FAF7F2', borderRadius: '24px 24px 0 0', padding: '28px 24px', width: '100%', maxWidth: 600, maxHeight: '92vh', overflowY: 'auto' }} onClick={(e) => e.stopPropagation()}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
               <h2 style={{ fontFamily: nb.fontFamily, fontSize: 22, fontWeight: 700, color: '#2C2416', margin: 0 }}>
-                {ocrLoading ? '识别中...' : '识别结果'}
+                {ocrLoading ? '识别中...' : ocrItems.some(i => i.imported) ? '确认导入' : '识别结果'}
               </h2>
               {!ocrLoading && (
                 <button onClick={() => setShowOcrModal(false)} style={{ background: 'transparent', border: 'none', cursor: 'pointer', color: '#8B6F47', padding: 4 }}><XIcon size={24} /></button>
@@ -2116,7 +2200,7 @@ function KoreanNotebook() {
                   </div>
                 )}
                 <div style={{ fontSize: 13, color: '#8B6F47', marginBottom: 12, lineHeight: 1.6 }}>
-                  共识别到 {ocrItems.length} 条内容，请检查并选择要保存的：
+                  共{ocrItems.some(i => i.imported) ? '有' : '识别到'} {ocrItems.length} 条内容，请检查并选择要保存的：
                 </div>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 10, marginBottom: 16 }}>
                   {ocrItems.map(item => (
@@ -2144,7 +2228,11 @@ function KoreanNotebook() {
                           style={{ flex: 1, padding: '8px 10px', border: '1px solid #E8DFD0', borderRadius: 8, fontSize: 16, fontFamily: nb.fontFamily, fontWeight: 500, background: '#FAF7F2', color: '#2C2416' }} />
                         <SpeakerButton text={item.korean} size={16} lang={nb.ttsLang} />
                       </div>
-                      {jyutpingOf(item.korean) && <JyutpingText text={item.korean} size={13} style={{ margin: '0 0 8px 2px' }} />}
+                      {nb.hasJyutping && item.korean.trim() && (
+                        <div style={{ margin: '0 0 10px' }}>
+                          <JyutpingEditor text={item.korean} value={item.jyutping} fromImport={item.jyFromImport} onChange={(v) => updateOcrItem(item.id, 'jyutping', v)} fontFamily={nb.fontFamily} />
+                        </div>
+                      )}
                       <input type="text" value={item.meaning} onChange={(e) => updateOcrItem(item.id, 'meaning', e.target.value)}
                         placeholder={item.meaning ? '' : '请补充中文释义'}
                         style={{ width: '100%', padding: '8px 10px', border: '1px solid ' + (item.meaning ? '#E8DFD0' : '#F5A623'), borderRadius: 8, fontSize: 14, background: '#FAF7F2', color: '#2C2416' }} />
