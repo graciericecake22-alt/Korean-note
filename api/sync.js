@@ -65,6 +65,37 @@ module.exports = async function handler(req, res) {
         res.status(400).json({ ok: false, error: '请求体不是合法 JSON' });
         return;
       }
+      const headers = { Authorization: 'Bearer ' + KV_TOKEN };
+      const cur = await (await fetch(KV_URL + '/get/' + encodeURIComponent(key), { headers })).json();
+      if (cur.error) {
+        res.status(502).json({ ok: false, error: 'KV 读取失败' });
+        return;
+      }
+      if (cur.result != null) {
+        let old = null;
+        try { old = JSON.parse(cur.result); } catch (e) { old = null; }
+        const count = (d, id) => {
+          const n = d && d.notebooks && d.notebooks[id] && d.notebooks[id].notes;
+          return Array.isArray(n) ? n.length : 0;
+        };
+        const ids = Object.keys((old && old.notebooks) || {});
+        // 空笔记本不能覆盖云端已有的笔记（逐条删到最后一条仍然允许）
+        if (ids.some(id => count(old, id) > 1 && count(body, id) === 0)) {
+          res.status(409).json({ ok: false, error: '已拦截：空笔记本不能覆盖云端已有的笔记' });
+          return;
+        }
+        // 每天第一次写入前，把旧数据留一份，保存 30 天
+        if (ids.some(id => count(old, id) > 0)) {
+          const day = new Date().toISOString().slice(0, 10);
+          const b = await (await fetch(KV_URL + '/set/' + encodeURIComponent('korean-note:backup:' + code + ':' + day) + '?EX=2592000&NX=true', {
+            method: 'POST', headers: { ...headers, 'Content-Type': 'text/plain' }, body: cur.result,
+          })).json();
+          if (b.error) {
+            res.status(502).json({ ok: false, error: '云端备份失败，本次没有写入' });
+            return;
+          }
+        }
+      }
       const payload = JSON.stringify(body);
       const r = await fetch(KV_URL + '/set/' + encodeURIComponent(key), {
         method: 'POST',

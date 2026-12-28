@@ -107,6 +107,7 @@ const SYNC_API_URL = (location.hostname.endsWith('.vercel.app') || location.host
   ? '/api/sync'
   : 'https://mermaidnotebook.vercel.app/api/sync';
 const SYNC_CODE_KEY = 'korean_notebook_sync_code';
+const SYNC_LAST_KEY = 'korean_notebook_sync_last'; // 这个入口上次同步到的云端版本 { code, at }
 const SYNC_POLL_INTERVAL = 20000; // 20 秒轮询一次，捕捉另一台设备的改动
 
 const SOURCES = [
@@ -579,17 +580,80 @@ const detectType = (text, notebookId) => {
   return 'word';
 };
 
+// 韩语朗读只用标准韩语（ko-KR）女声，按音质从高到低排列。
+// 不能直接取列表里第一个韩语语音：苹果设备上排最前的常是 Eddy 等机械音，而且是男声。
+const KOREAN_FEMALE_VOICES = [
+  /sunhi/i,                 // Edge
+  /yuna|유나/i,             // iPhone / iPad / Mac
+  /jian|지안/i, /suhyun|수현/i, /sora|소라/i,
+  /ko-kr-x-kob|한국어 2/i, /ko-kr-x-ism|한국어 1/i, /ko-kr-language/i, // Android / ChromeOS
+  /google 한국의/i,         // 电脑版 Chrome
+  /heami/i,                 // Windows
+];
+// 男声，以及苹果的 Eloquence 机械音（各系统语言下名字会变，所以也按 voiceURI 判断）
+const KOREAN_AVOID_VOICES = /eloquence|\b(eddy|flo|grandma|grandpa|reed|rocko|sandy|shelley|minsu|hyunsu|injoon)\b|민수|현수|인준|ko-kr-x-ko[cd]|한국어 [34]/i;
+
+const voiceId = (v) => v.name + ' ' + v.voiceURI;
+const isKoreanVoice = (v) => /^ko([-_]|$)|^kor([-_]|$)/i.test(v.lang || '');
+
+const pickKoreanVoice = (voices) => {
+  const usable = voices.filter(v => isKoreanVoice(v) && !KOREAN_AVOID_VOICES.test(voiceId(v)));
+  for (const pattern of KOREAN_FEMALE_VOICES) {
+    const matches = usable.filter(v => pattern.test(voiceId(v)));
+    if (matches.length) {
+      return matches.find(v => /premium/i.test(voiceId(v)))
+        || matches.find(v => /enhanced/i.test(voiceId(v)))
+        || matches[0];
+    }
+  }
+  return usable[0] || null;
+};
+
+// 去掉笔记里的符号和中文注释，避免被念出来，例如「-았/었어요」「학교(学校)」
+const cleanKoreanForSpeech = (text) => {
+  if (!/[가-힣ㄱ-ㅎㅏ-ㅣ]/.test(text)) return text;
+  const cleaned = text
+    .replace(/[\u3400-\u9fff]+/g, ' ')
+    .replace(/[()（）\[\]]/g, '')
+    .replace(/[→+]/g, ', ')
+    .replace(/(^|[^\d])[-~～]+/g, '$1 ')
+    .replace(/([^\d\s])\s*\/\s*/g, '$1, ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return /[가-힣ㄱ-ㅎㅏ-ㅣ]/.test(cleaned) ? cleaned : text;
+};
+
+let currentUtterance = null; // 保留引用，避免朗读中途被浏览器回收
+let missingKoreanVoiceWarned = false;
+
 const speakKorean = (text, lang = 'ko-KR') => {
   if (!text || !window.speechSynthesis) return;
-  window.speechSynthesis.cancel();
-  const utter = new SpeechSynthesisUtterance(text);
+  const synth = window.speechSynthesis;
+  if (synth.speaking || synth.pending) synth.cancel();
+  const isKorean = lang.startsWith('ko');
+  const voices = synth.getVoices();
+  let matchVoice;
+  if (isKorean) {
+    if (voices.length && !voices.some(isKoreanVoice)) {
+      // 没有韩语语音时不要用别的语言硬读
+      if (!missingKoreanVoiceWarned) {
+        missingKoreanVoiceWarned = true;
+        window.alert('这台设备没有韩语语音，暂时无法朗读。请在系统设置里添加「韩语」语音后再试。');
+      }
+      return;
+    }
+    // 找不到合适的语音时不指定，由系统使用默认的韩语语音
+    matchVoice = pickKoreanVoice(voices);
+  } else {
+    const langPrefix = lang.split('-')[0];
+    matchVoice = voices.find(v => v.lang.startsWith(langPrefix));
+  }
+  const utter = new SpeechSynthesisUtterance(isKorean ? cleanKoreanForSpeech(text) : text);
   utter.lang = lang;
   utter.rate = 0.9;
-  const voices = window.speechSynthesis.getVoices();
-  const langPrefix = lang.split('-')[0];
-  const matchVoice = voices.find(v => v.lang.startsWith(langPrefix));
   if (matchVoice) utter.voice = matchVoice;
-  window.speechSynthesis.speak(utter);
+  currentUtterance = utter;
+  synth.speak(utter);
 };
 
 const SpeakerButton = ({ text, size = 16, color = '#8B6F47', lang = 'ko-KR' }) => (
@@ -638,6 +702,17 @@ const TranslateButton = ({ text, srcLang, onResult, size = 12 }) => {
       <GlobeIcon size={size} />{loading ? '翻译中...' : '自动翻译'}
     </button>
   );
+};
+
+// 合并两份笔记：同一条取较新的，谁都不丢
+const mergeNotes = (a, b) => {
+  const map = new Map();
+  [...(a || []), ...(b || [])].forEach(n => {
+    if (!n || !n.id) return;
+    const ex = map.get(n.id);
+    if (!ex || (n.updatedAt || 0) > (ex.updatedAt || 0)) map.set(n.id, n);
+  });
+  return Array.from(map.values()).sort((x, y) => (y.createdAt || 0) - (x.createdAt || 0));
 };
 
 const lsGet = (key) => { try { const v = localStorage.getItem(key); return v ? { value: v } : null; } catch (e) { return null; } };
@@ -855,6 +930,12 @@ function KoreanNotebook() {
   const [syncMessage, setSyncMessage] = useState('');
   const [lastSyncedLabel, setLastSyncedLabel] = useState('');
   const lastSyncedAtRef = useRef(0);
+  const [cloudReady, setCloudReady] = useState(false); // 成功读过云端之后才允许上传
+  const markSynced = (at) => {
+    lastSyncedAtRef.current = at;
+    try { localStorage.setItem(SYNC_LAST_KEY, JSON.stringify({ code: syncCode, at })); } catch (e) {}
+    setLastSyncedLabel(new Date(at).toLocaleTimeString());
+  };
   const applyingRemoteRef = useRef(false);
   const syncPushTimerRef = useRef(null);
 
@@ -889,6 +970,13 @@ function KoreanNotebook() {
       const data = snapshot.notebooks[n.id];
       if (!data) return;
       const keys = getStorageKeys(n.id);
+      // 云端数据比本机少很多时，先在本机留一份旧笔记再替换
+      try {
+        const before = lsGet(keys.notesKey);
+        if (before && JSON.parse(before.value).length >= (data.notes || []).length + 5) {
+          lsSet(keys.notesKey + '_before_sync', before.value);
+        }
+      } catch (e) {}
       lsSet(keys.notesKey, JSON.stringify(data.notes || []));
       lsSet(keys.libKey, JSON.stringify(data.customLib || {}));
       if (n.id === notebookId) {
@@ -896,10 +984,33 @@ function KoreanNotebook() {
         setCustomLib(data.customLib || {});
       }
     });
-    lastSyncedAtRef.current = snapshot.updatedAt || Date.now();
-    setLastSyncedLabel(new Date(lastSyncedAtRef.current).toLocaleTimeString());
+    markSynced(snapshot.updatedAt || Date.now());
     setTimeout(() => { applyingRemoteRef.current = false; }, 300);
   };
+
+  // 读取云端后合并。云端某个笔记本是空的而本机有笔记时，保留本机的；
+  // 这个入口第一次连接该同步码时，两边合并。
+  const receiveSnapshot = (remote) => {
+    const firstTime = !lastSyncedAtRef.current;
+    const local = buildSyncSnapshot();
+    const result = { ...remote, notebooks: {} };
+    let keptLocal = false;
+    NOTEBOOKS.forEach(n => {
+      const l = local.notebooks[n.id];
+      const c = (remote.notebooks || {})[n.id] || { notes: [], customLib: {} };
+      const cloudEmpty = !(c.notes || []).length && l.notes.length > 1;
+      if (firstTime || cloudEmpty) {
+        result.notebooks[n.id] = { notes: mergeNotes(c.notes, l.notes), customLib: { ...l.customLib, ...(c.customLib || {}) } };
+        if (l.notes.length) keptLocal = true;
+      } else {
+        result.notebooks[n.id] = c;
+      }
+    });
+    applySyncSnapshot(result);
+    if (keptLocal) applyingRemoteRef.current = false; // 合并结果需要再上传
+  };
+  const receiveSnapshotRef = useRef(receiveSnapshot);
+  receiveSnapshotRef.current = receiveSnapshot;
 
   const pushToCloud = async () => {
     if (!syncCode) return;
@@ -913,8 +1024,7 @@ function KoreanNotebook() {
       });
       const j = await res.json();
       if (!res.ok || !j.ok) throw new Error((j && j.error) || '同步失败');
-      lastSyncedAtRef.current = snapshot.updatedAt;
-      setLastSyncedLabel(new Date(snapshot.updatedAt).toLocaleTimeString());
+      markSynced(snapshot.updatedAt);
       setSyncStatus('synced');
       setSyncMessage('');
     } catch (e) {
@@ -932,8 +1042,9 @@ function KoreanNotebook() {
       const j = await res.json();
       if (!res.ok || !j.ok) throw new Error((j && j.error) || '同步失败');
       if (j.exists && j.data && (j.data.updatedAt || 0) > lastSyncedAtRef.current) {
-        applySyncSnapshot(j.data);
+        receiveSnapshotRef.current(j.data);
       }
+      setCloudReady(true);
       if (!silent) { setSyncStatus('synced'); setSyncMessage(''); }
     } catch (e) {
       if (!silent) { setSyncStatus('error'); setSyncMessage(String((e && e.message) || e)); }
@@ -965,7 +1076,13 @@ function KoreanNotebook() {
   };
 
   useEffect(() => {
+    setCloudReady(false);
     if (!syncCode) return;
+    lastSyncedAtRef.current = 0;
+    try {
+      const last = JSON.parse(localStorage.getItem(SYNC_LAST_KEY) || 'null');
+      if (last && last.code === syncCode) lastSyncedAtRef.current = last.at || 0;
+    } catch (e) {}
     pullFromCloudRef.current({ silent: true });
     const iv = setInterval(() => pullFromCloudRef.current({ silent: true }), SYNC_POLL_INTERVAL);
     const onVis = () => { if (document.visibilityState === 'visible') pullFromCloudRef.current({ silent: true }); };
@@ -980,12 +1097,12 @@ function KoreanNotebook() {
 
   useEffect(() => {
     if (loading) return;
-    if (!syncCode) return;
+    if (!syncCode || !cloudReady) return;
     if (applyingRemoteRef.current) return;
     if (syncPushTimerRef.current) clearTimeout(syncPushTimerRef.current);
     syncPushTimerRef.current = setTimeout(() => { pushToCloud(); }, 1500);
     return () => { if (syncPushTimerRef.current) clearTimeout(syncPushTimerRef.current); };
-  }, [notes, customLib, loading, syncCode]);
+  }, [notes, customLib, loading, syncCode, cloudReady]);
   // ---------- 云同步结束 ----------
 
   useEffect(() => {
