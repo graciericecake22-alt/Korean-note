@@ -80,10 +80,15 @@ module.exports = async function handler(req, res) {
         };
         const ids = Object.keys((old && old.notebooks) || {});
         // 空笔记本不能覆盖云端已有的笔记（逐条删到最后一条仍然允许）
-        if (ids.some(id => count(old, id) > 1 && count(body, id) === 0)) {
+        if (ids.some(id => body.notebooks && body.notebooks[id] && count(old, id) > 1 && count(body, id) === 0)) {
           res.status(409).json({ ok: false, error: '已拦截：空笔记本不能覆盖云端已有的笔记' });
           return;
         }
+        // 旧版页面不认识新增的笔记本，上传时不会带上：保留云端原有的那本
+        ids.forEach(id => {
+          if (!body.notebooks || typeof body.notebooks !== 'object') body.notebooks = {};
+          if (!body.notebooks[id]) body.notebooks[id] = old.notebooks[id];
+        });
         // 每天第一次写入前，把旧数据留一份，保存 30 天
         if (ids.some(id => count(old, id) > 0)) {
           const day = new Date().toISOString().slice(0, 10);

@@ -30,6 +30,7 @@
   .form-input { width: 100%; padding: 14px 16px; border: 2px solid #E8DFD0; background: #FAF7F2; border-radius: 12px; font-size: 16px; color: #2C2416; transition: border-color 0.2s; }
   .form-input.korean { font-family: 'Noto Serif KR', serif; font-size: 22px; font-weight: 500; }
   .form-input.thai { font-family: 'Noto Sans Thai', sans-serif; font-size: 22px; font-weight: 500; }
+  .form-input.cantonese { font-size: 22px; font-weight: 500; }
   .btn-primary { background: var(--accent-dark); color: #FAF7F2; border: none; padding: 14px 28px; border-radius: 12px; font-size: 16px; font-weight: 500; cursor: pointer; }
   .btn-primary:disabled { background: #C4B5A0; cursor: not-allowed; }
   .btn-ghost { background: transparent; color: #8B6F47; border: none; padding: 14px 20px; font-size: 16px; cursor: pointer; }
@@ -171,11 +172,42 @@ const NOTEBOOKS = [
     ttsLang: 'th-TH',
     mymemoryLang: 'th',
   },
+  {
+    id: 'cantonese',
+    label: '粤语笔记本',
+    kicker: 'Cantonese · 粵語 · 粤语',
+    titleNative: '我嘅粵語筆記',
+    subtitle: '我的粤语学习笔记本',
+    langChar: '粤语',
+    langWord: '粵語 · 粤语',
+    sentenceLangWord: '粤语句子',
+    placeholder: '唔該',
+    fontClass: 'cantonese',
+    fontFamily: "'PingFang HK', 'PingFang TC', 'Microsoft JhengHei', 'Noto Sans HK', 'Noto Sans CJK HK', sans-serif",
+    accentDark: '#9A7000',
+    accentBrown: '#8F6800',
+    accentSoft: '#FFF3C9',
+    bgFrom: '#FFFCF2',
+    bgTo: '#FAEDC4',
+    newNoteTitle: '新筆記 · 新笔记',
+    saveNewLabel: '儲存 · 保存',
+    loadingText: '載入中...',
+    ttsLang: 'zh-HK',
+    mymemoryLang: 'yue',
+    // 板块名称和顺序：词语、句子、语法
+    typeLabels: { word: '词语', sentence: '句子', grammar: '语法' },
+    typeOrder: ['word', 'sentence', 'grammar'],
+    hasJyutping: true,
+  },
 ];
+const typeLabelOf = (nb, id) => (nb.typeLabels && nb.typeLabels[id]) || (TYPES.find(t => t.id === id) || TYPES[0]).label;
+const typesFor = (nb) => (nb.typeOrder || TYPES.map(t => t.id)).map(id => ({ ...TYPES.find(t => t.id === id), label: typeLabelOf(nb, id) }));
 const DEFAULT_NOTEBOOK_ID = 'korean';
 const ACTIVE_NOTEBOOK_KEY = 'active_notebook_id';
 const getStorageKeys = (notebookId) => notebookId === 'thai'
   ? { notesKey: 'thai_notes_v1', libKey: 'thai_custom_library_v1', backupReminderKey: 'thai_notes_last_backup_reminder' }
+  : notebookId === 'cantonese'
+  ? { notesKey: 'cantonese_notes_v1', libKey: 'cantonese_custom_library_v1', backupReminderKey: 'cantonese_notes_last_backup_reminder' }
   : { notesKey: STORAGE_KEY, libKey: CUSTOM_LIB_KEY, backupReminderKey: BACKUP_REMINDER_KEY };
 
 // ============ Built-in Library ============
@@ -569,6 +601,11 @@ const lookupExamples = (korean, customLib) => {
 
 const detectType = (text, notebookId) => {
   if (!text) return 'word';
+  if (notebookId === 'cantonese') {
+    const t = text.trim();
+    if (/[+＋]/.test(t) || (/…|\.{3}/.test(t) && t.length <= 12)) return 'grammar';
+    return /[。！？!?，,]/.test(t) || Array.from(t).length >= 6 ? 'sentence' : 'word';
+  }
   // Korean-particle heuristic only applies to the Korean notebook; other
   // notebooks (e.g. Thai) have no reliable auto-detect heuristic here, so
   // we deliberately return null (meaning "no confident guess") rather than
@@ -623,6 +660,111 @@ const cleanKoreanForSpeech = (text) => {
   return /[가-힣ㄱ-ㅎㅏ-ㅣ]/.test(cleaned) ? cleaned : text;
 };
 
+// 粤语朗读只用香港粤语女声，按音质从高到低排列。普通话（zh-CN / zh-TW）语音一律不用。
+const CANTONESE_FEMALE_VOICES = [
+  /hiumaan|曉曼|晓曼/i, /hiugaai|曉佳|晓佳/i,       // Edge
+  /sin-?ji|善怡/i,                                  // iPhone / iPad / Mac
+  /yue-hk-x-jar|yue-hk-x-yuc|yue-hk-language|粵語 [12]/i, // Android / ChromeOS
+  /google.*[粤粵]/i,                                // 电脑版 Chrome
+  /tracy/i,                                         // Windows
+];
+const CANTONESE_AVOID_VOICES = /eloquence|wanlung|雲龍|云龙|aasing|阿成|danny|yue-hk-x-yu[def]|粵語 [345]/i;
+const isCantoneseVoice = (v) => /^yue|^(zh|zho|chi)[-_](hant[-_])?(hk|hkg|mo|mac)\b/i.test((v.lang || '').replace(/_/g, '-'));
+
+const pickCantoneseVoice = (voices) => {
+  const usable = voices.filter(v => isCantoneseVoice(v) && !CANTONESE_AVOID_VOICES.test(voiceId(v)));
+  for (const pattern of CANTONESE_FEMALE_VOICES) {
+    const matches = usable.filter(v => pattern.test(voiceId(v)));
+    if (matches.length) {
+      return matches.find(v => /premium/i.test(voiceId(v)))
+        || matches.find(v => /enhanced/i.test(voiceId(v)))
+        || matches[0];
+    }
+  }
+  return usable[0] || null;
+};
+
+// 去掉括号里的普通话翻译、粤拼和语法符号，只念粤语，例如「食咗飯未？(吃饭了吗？)」「V + 咗」
+const cleanCantoneseForSpeech = (text) => {
+  const han = /\p{Script=Han}/u;
+  const cleaned = text
+    .replace(/[(（\[【][^)）\]】]*[)）\]】]/g, ' ')
+    .replace(/\b[a-z]{1,6}[1-6]\b/g, ' ')
+    .replace(/\b(V|N|A|S|O|Adj|Adv)\b(?=\s*[+＋])|([+＋]\s*)(V|N|A|S|O|Adj|Adv)\b/g, '$2')
+    .replace(/[+＋→/／~～…]+|\.{2,}/g, '，')
+    .replace(/^[\s，]+|[\s，]+$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return han.test(cleaned) ? cleaned : text;
+};
+
+// ============ 自动粤拼 ============
+// 用 CanCLID 的 to-jyutping 按词标音，打开粤语笔记本时才加载。
+// 只用于显示，不写进笔记；笔记里手动改过的粤拼优先。
+const JYUTPING_LIB_URL = 'https://cdn.jsdelivr.net/npm/to-jyutping@3.1.2/dist/index.js';
+let jyutpingLibPromise = null;
+const loadJyutpingLib = () => {
+  if (window.ToJyutping) return Promise.resolve();
+  if (!jyutpingLibPromise) {
+    jyutpingLibPromise = new Promise((resolve, reject) => {
+      const el = document.createElement('script');
+      el.src = JYUTPING_LIB_URL;
+      el.onload = resolve;
+      el.onerror = () => { jyutpingLibPromise = null; el.remove(); reject(new Error('jyutping')); };
+      document.head.appendChild(el);
+    });
+  }
+  return jyutpingLibPromise;
+};
+// 粤拼校正：对照「香港粤语语料库」HKCanCor（真人标音，CC BY）逐字核对过。
+// FIXES：自动标音容易错的词；UNSURE：多音、变调、语气词等不能完全确定的字，界面上标成「待核对」；
+// SURE_WORDS：含有这些字、但语料里读音一致的词，不用再核对。
+const JYUTPING_FIXES = {"會": "wui5", "会": "wui5", "會唔會": "wui5 m4 wui5", "会唔会": "wui5 m4 wui5", "會議": "wui6 ji5", "会议": "wui6 ji5", "會計": "kui3 gai3", "会计": "kui3 gai3", "返": "faan1", "坐": "co5", "坐標": "zo6 biu1", "坐标": "zo6 biu1", "坐位": "zo6 wai2", "紐西蘭": "nau5 sai1 laan4", "纽西兰": "nau5 sai1 laan4", "儲": "cou5", "储": "cou5", "儲蓄": "cyu5 cuk1", "储蓄": "cyu5 cuk1", "儲備": "cyu5 bei6", "储备": "cyu5 bei6", "儲存": "cyu5 cyun4", "储存": "cyu5 cyun4", "我重": "ngo5 zung6", "重未": "zung6 mei6", "重有": "zung6 jau5", "重係": "zung6 hai6", "重系": "zung6 hai6", "重喺": "zung6 hai2", "調轉": "diu6 zyun3", "调转": "diu6 zyun3", "聯絡": "lyun4 lok3", "联络": "lyun4 lok3", "對上": "deoi3 soeng6", "对上": "deoi3 soeng6", "朋友": "pang4 jau5", "新聞": "san1 man2", "新闻": "san1 man2", "傾偈": "king1 gai2", "倾偈": "king1 gai2", "之類": "zi1 leoi2", "之类": "zi1 leoi2", "名牌": "ming4 paai4", "几": "gei2", "为": "wai6", "惊": "geng1", "里边": "leoi5 bin6", "种": "zung2", "医": "ji1", "价": "gaa3", "离": "lei4", "达": "daat6", "厂": "cong2", "据": "geoi3", "柜": "gwai6", "适": "sik1", "挨": "ngaai4", "档": "dong3", "赢": "jeng4", "褛": "lau1", "戆": "ngong6", "购": "kau3", "占": "zim3", "舍": "se2", "划": "waak6", "松": "sung1", "链": "lin2", "台": "toi4", "柠": "ning4", "脏": "zong6", "只": "zek3", "划船": "waa1 syun4", "划艇": "waa1 teng5", "松树": "cung4 syu6", "松鼠": "cung4 syu2", "松柏": "cung4 paak3", "里面": "leoi5 min6", "轻松": "hing1 sung1", "只有": "zi2 jau5", "只系": "zi2 hai6", "只要": "zi2 jiu3", "只好": "zi2 hou2", "只可以": "zi2 ho2 ji5", "只会": "zi2 wui5", "只不过": "zi2 bat1 gwo3", "宿舍": "suk1 se3", "几乎": "gei1 fu4", "种植": "zung3 zik6", "种花": "zung3 faa1", "占卜": "zim1 buk1", "台风": "toi4 fung1", "为咗": "wai6 zo2", "为止": "wai4 zi2", "认为": "jing6 wai4", "以为": "ji5 wai4", "成为": "sing4 wai4", "行为": "hang4 wai4", "胡须": "wu4 sou1", "点儿": "dim2 ji4", "沉迷": "cam4 mai4", "萝卜": "lo4 baak6", "蜡烛": "laap6 zuk1", "呼吸": "fu1 kap1", "袜": "mat6", "肮脏": "ong1 zong1", "脏话": "zong1 waa2", "一会儿": "jat1 wui5 ji4"};
+const JYUTPING_UNSURE = new Set('行平淡朋友話话士五年邊边社成淨净度大咁線线搭假餅饼帶带下面使定會会重人排隊队上中等到來来樣样紐纽蘭兰棱坐分兩两靚靓魚鱼水夾夹間间珊份喲哟片尾錢钱噠哒節节着怪侯試试咦利黑近恐梨轉转生鯁鲠燶㶶訂订女皇雀少數数量當当青橋桥建動动㧬路局亂乱撈捞廢废黏蝕蚀構构計计唥懵斷断突刻額额儲储猛零無无簿永摷麻樓楼拃霖底剩慢朝彈弹位文校請请東东門门籌筹絡络晚相味王毛冷夜錫锡核衣乞竇窦尺明姐抹墊垫正唓㗳木綠绿啄皮黃黄蜢腸肠名扺油透妹靴更聞闻切搲林山喳讕谰噢南棵弟菲浸神聲声被房攬揽攣挛違违嗲便爭争濫滥訝讶議议畫画處处碟牌硬領领迾偈塞和符巴壞坏鳳凤露背啞哑散醒掹餐𡀔諾诺這这調调佐抽陳陈啋撩贊赞截右拿潑泼舖铺袋喔擁拥護护克臘腊脾剋扼婆盯賊贼梵沈倒鋪嘺蹈握鴨鸭疊叠跣舋蚚褪懶懒晾伏嚼午測测喜泛嚟𦧲署媚桀醃腌熠拗糴籴拏晴肋膀卅掙挣杏礁叱咤率競竞繃绷卌玲哼柱㖿娘詛诅帖呻吽鵝鹅竅窍恃販贩陷儘尽囈呓撐撑肆茜嘯啸峽峡剁胡腍剗刬厲厉藉遺遗跤惻恻吼愜惬沸肺擗纜缆嘟抖巷呀啊喇喎㖞㗎咪吓嗎吗呢哦只听划松舍台折斗几为复隻聽幾為復複摺鬥鬆种種沉须鬚儿借脏');
+const JYUTPING_SURE_WORDS = new Set('旅行 淡季 朋友 迪士尼 廿五 週年 周年 淨係 净系 嗰度 𠮶度 黐線 黐线 放假 裏面 里面 唔使 一定 排隊 排队 假期 上次 暑假 下次 噉樣 噉样 紐西蘭 纽西兰 分開 分开 一樣 一样 鯨魚 鲸鱼 游水 時間 时间 到時 到时 人哋 邊個 边个 大佬 價錢 价钱 大概 聖誕節 圣诞节 犀利 邊度 边度 恐怖 成日 後來 后来 噉樣樣 噉样样 大人 喺度 原來 原来 最近 女皇 雀仔 多數 多数 限量 數量 数量 靚一靚 靓一靓 英女皇 青馬大橋 青马大桥 五月 奧運會 奥运会 成績 成绩 一路 郵局 邮局 撈亂 捞乱 從來 从来 設計 设计 冚唪唥 突然間 突然间 着數 着数 面額 面额 猛咁 至到 無聊 无聊 無端端 无端端 值錢 值钱 些少 身上 中學 中学 永遠 永远 去到 年份 數字 数字 銀行 银行 大陸 大陆 年代 前兩年 前两年 後尾 后尾 舊年 旧年 少少 完成 新年 李生 哩度 朝頭早 朝头早 一來 一来 大力 年年 機會 机会 學校 学校 中途 大家 入邊 入边 樣樣 样样 十五 分鐘 分钟 人工 福利 醫生 医生 分別 分别 東亞銀行 东亚银行 等如 忽然間 忽然间 聯絡 联络 出邊 出边 上年 成個 成个 本來 本来 電話 电话 夜晚 生物 生命 麻煩 麻烦 核突 狗毛 奇怪 行街 家姐 明顯 明显 正常 屋企人 當然 当然 試過 试过 中間 中间 地下 麥皮蟲 麦皮虫 蚱蜢 雀仔街 金錢 金钱 透明 卡路里 聖鬥士 圣斗士 連線 连线 速度 下下 更加 日文 早排 五千幾 五千几 桂林 發生 发生 少數 少数 中國 中国 五十 團友 团友 年紀 年纪 人士 部份 後生仔 后生仔 學生 学生 廣東話 广东话 中醫 中医 成藥 成药 痴線 痴线 等於 等于 平淡 南洋 當時 当时 菲律賓 菲律宾 香港人 哩樣 哩样 大個 大个 朝早 琴晚 心目中 前面 女仔 職位 职位 校長 校长 一陣間 一阵间 大埔 搭車 搭车 方便 上去 五點半 五点半 方面 大學生 大学生 成世 大學 大学 明知 變成 变成 成就 出名 將來 将来 大約 大约 先生 每年 中心 漫畫 漫画 九五年 地名 名詞 名词 考試 考试 攜帶 携带 人名 平時 平时 文章 好處 好处 相差 書局 书局 其中 盡量 尽量 利用 開會 开会 光碟 一模一樣 一模一样 邊樣 边样 牌子 基本上 之下 今朝 門口 门口 咁滯 咁滞 硬係 硬系 爭啲 争啲 領隊 领队 架構 架构 廢話 废话 上面 友仔 吹水唔抹嘴 傾偈 倾偈 和記 和记 飛線 飞线 五百五十八 話時話 话时话 巴閉 巴闭 城巴 有錢 有钱 年薪 陣間 阵间 無謂 无谓 阿木 屯門 屯门 巴士 肯定 男朋友 得人驚 得人惊 靚女 靓女 附近 麥當勞 麦当劳 後面 后面 年齡 年龄 制度 大部份 長途電話 长途电话 單位 单位 之中 揾錢 揾钱 早餐 阿餅 阿饼 好人 普通話 普通话 二來 二来 阿諾 阿诺 港產片 港产片 大力士 遲到 迟到 打邊爐 打边炉 餐廳 餐厅 打電話 打电话 乾淨 干净 申請 申请 計數 计数 科大 會考 会考 文科 數學 数学 邊啲 边啲 作文 調轉 调转 一本便利 上堂 突出 文化 建議書 建议书 當日 当日 口味 港姐 南華 南华 出聲 出声 說話 说话 態度 态度 聽聞 听闻 私校 理論上 理论上 英格蘭 英格兰 女大不中留 巴西 朗拿度 奇連士文 奇连士文 等等 牌費 牌费 馬會 马会 有排 小巴 來回 来回 小人物 魚缸 鱼缸 工人 社會 社会 朝朝 水草 七彩神仙 生仔 日本人 度度 山水畫 山水画 意大利 生活 褸尾 褛尾 背囊 巴黎 熱門 热门 嘗試 尝试 前邊 前边 單人 单人 兩點 两点 贊成 赞成 臨尾 临尾 鄉下 乡下 論文 论文 傾計 倾计 受到 泄露 公平 最尾 明白 學位 学位 姐姐 透過 透过 重要 個人 个人 人生 補習社 补习社 飛碟 飞碟 相信 角度 掌握 嗰樣 𠮶样 聲稱 声称 程度 炸彈 炸弹 主人家 身邊 身边 前晚 樂隊 乐队 安排 廣東省 广东省 擘大 阿婆 對面 对面 後生 后生 照計 照计 近來 近来 證明 证明 平均 成熟 掌上壓 掌上压 正話 正话 說明書 说明书 一五五零 阿妹 相機 相机 影相 人人 話題 话题 根本上 大鑊 大镬 八六年 冷氣被 冷气被 黑衣人 少林寺 坐監 坐监 差人 底下 流行 相對 相对 畫面 画面 正版 細路仔 细路仔 行為 行为 測驗 测验 處理 处理 擁有 拥有 上市 重有 紅籌股 红筹股 恆生指數 恒生指数 水平 排位 大瀑布 笑話 笑话 之上 壞處 坏处 令到 建議 建议 小朋友 生意 有錢佬 有钱佬 成功 一邊 一边 女人 大把 中國人 中国人 好味 牛油 好味道 舖頭 铺头 精神 以下 希伯來書 希伯来书 九成 背後 背后 阿珊 澳門 澳门 五號 五号 細聲 细声 自助餐 失業率 失业率 人心惶惶 競爭 竞争 做成 人手 行業 行业 中下 突然 轉頭 转头 大家姐 老婆 西片 賺錢 赚钱 弟婦 弟妇 阿表姐 五點 五点 大三巴 茶餐廳 茶餐厅 跳樓 跳楼 名牌 加拿大 女朋友 不斷 不断 陳生 陈生 無喇喇 无喇喇 平安夜 穩定 稳定 節目 节目 青梅竹馬 青梅竹马 人情 細路女 细路女 活動 活动 中五 份份 朝九晚五 嚴重 严重 唱片 年青人 冒牌 壯士 壮士 米線 米线 兩成 两成 八成 洋人 相當 相当 喜劇 喜剧 老人家 成本 影片 中年 成為 成为 甩皮甩骨 達明 达明 三百五十萬 三百五十万 女性 陷於 陷于 到底 相當之 相当之 將會 将会 年資 年资 大班 車位 车位 大單 大单 無字頭八九十 无字头八九十 超人 分擔 分担 數據 数据 打麻雀 調節 调节 豉油西餐 成年人 人數 人数 青山公路 無線 无线 來電 来电 流動 流动 定位 測試 测试 神話 神话 實質上 实质上 空中巴士 四十五萬 四十五万 預測 预测 度橋 度桥 無敵 无敌 手下 提醒 倒閉 倒闭 中層 中层 無中生有 无中生有 去邊 去边 中產人士 中产人士 比較上 比较上 餐館 餐馆 校園 校园'.split(' '));
+let jyutpingConverter = null;
+const jyutpingCache = new Map();
+// 返回 [{ han, jp, options, unsure }]，每个汉字一项
+const autoJyutping = (text) => {
+  if (!text || !window.ToJyutping) return [];
+  if (jyutpingCache.has(text)) return jyutpingCache.get(text);
+  let result = [];
+  try {
+    if (!jyutpingConverter) jyutpingConverter = window.ToJyutping.customize(JYUTPING_FIXES);
+    const plain = text.replace(/[(（\[【][^)）\]】]*[)）\]】]/g, ' ');
+    const list = jyutpingConverter.getJyutpingCandidates(plain);
+    const chars = list.map(x => x[0]);
+    const sure = new Set();
+    for (let a = 0; a < chars.length; a++) {
+      for (let n = 2; n <= 5 && a + n <= chars.length; n++) {
+        if (JYUTPING_SURE_WORDS.has(chars.slice(a, a + n).join(''))) for (let k = a; k < a + n; k++) sure.add(k);
+      }
+    }
+    list.forEach(([han, options], k) => {
+      if (!/\p{Script=Han}/u.test(han)) return;
+      const opts = [...new Set(options || [])];
+      result.push({ han, jp: opts[0] || '?', options: opts, unsure: !opts.length || (JYUTPING_UNSURE.has(han) && !sure.has(k)) });
+    });
+  } catch (e) { result = []; }
+  jyutpingCache.set(text, result);
+  return result;
+};
+const jyutpingString = (list) => list.map(x => x.jp).join(' ');
+
+// 显示粤拼；没有核对过、又不能确定的音节用橙色虚线标出
+const JyutpingText = ({ text, manual, size = 14, style }) => {
+  const list = manual ? [] : autoJyutping(text);
+  if (!manual && !list.length) return null;
+  return (
+    <div style={{ fontFamily: 'sans-serif', fontSize: size, color: 'var(--accent-brown)', wordBreak: 'break-word', ...style }}>
+      {manual || list.map((x, i) => (
+        <span key={i}>{i > 0 && ' '}<span title={x.unsure ? '待核对' : undefined} style={x.unsure ? { color: '#C2410C', borderBottom: '2px dotted #EA580C' } : undefined}>{x.jp}</span></span>
+      ))}
+    </div>
+  );
+};
+
+let missingCantoneseVoiceWarned = false;
 let currentUtterance = null; // 保留引用，避免朗读中途被浏览器回收
 let missingKoreanVoiceWarned = false;
 
@@ -631,6 +773,7 @@ const speakKorean = (text, lang = 'ko-KR') => {
   const synth = window.speechSynthesis;
   if (synth.speaking || synth.pending) synth.cancel();
   const isKorean = lang.startsWith('ko');
+  const isCantonese = lang === 'zh-HK';
   const voices = synth.getVoices();
   let matchVoice;
   if (isKorean) {
@@ -644,12 +787,22 @@ const speakKorean = (text, lang = 'ko-KR') => {
     }
     // 找不到合适的语音时不指定，由系统使用默认的韩语语音
     matchVoice = pickKoreanVoice(voices);
+  } else if (isCantonese) {
+    matchVoice = pickCantoneseVoice(voices);
+    if (voices.length && !matchVoice) {
+      // 没有粤语女声时不要用普通话或男声硬读
+      if (!missingCantoneseVoiceWarned) {
+        missingCantoneseVoiceWarned = true;
+        window.alert('这台设备没有粤语女声，暂时无法朗读。请在系统设置里添加「粤语（香港）」语音后再试，iPhone 和 Mac 请选「善怡」。');
+      }
+      return;
+    }
   } else {
     const langPrefix = lang.split('-')[0];
     matchVoice = voices.find(v => v.lang.startsWith(langPrefix));
   }
-  const utter = new SpeechSynthesisUtterance(isKorean ? cleanKoreanForSpeech(text) : text);
-  utter.lang = lang;
+  const utter = new SpeechSynthesisUtterance(isKorean ? cleanKoreanForSpeech(text) : isCantonese ? cleanCantoneseForSpeech(text) : text);
+  utter.lang = isCantonese && matchVoice ? matchVoice.lang : lang;
   utter.rate = 0.9;
   if (matchVoice) utter.voice = matchVoice;
   currentUtterance = utter;
@@ -727,6 +880,13 @@ const getOcrScriptConfig = (nbId) => nbId === 'thai'
       leading: /^[^\u0E00-\u0E7F]+/,
       trailing: /[^\u0E00-\u0E7F.!?。！？\s]+$/,
     }
+  : nbId === 'cantonese'
+  ? {
+      charAll: /\p{Script=Han}/gu,
+      leading: /^[^\p{Script=Han}A-Za-z0-9「『]+/u,
+      trailing: /[^\p{Script=Han}A-Za-z0-9.!?。！？…」』\s]+$/u,
+      isHan: true, // 汉字：允许单字词，字与字之间不留空格，按长度区分词语和句子
+    }
   : {
       charAll: /[가-힣]/g,
       leading: /^[^가-힣]+/,
@@ -744,7 +904,7 @@ const isValidKoreanLine = (line, cfg) => {
   const koCount = countKorean(trimmed, cfg);
   if (koCount === 0) return false;
   // Reject single isolated Korean character (usually noise)
-  if (koCount === 1 && trimmed.length <= 2) return false;
+  if (koCount === 1 && trimmed.length <= 2 && !cfg.isHan) return false;
   // Reject lines that look like time stamps (e.g. 22:34, 00:17)
   if (/\d{1,2}:\d{2}/.test(trimmed)) return false;
   // Reject lines containing UI symbols when Korean content is small
@@ -760,6 +920,7 @@ const isValidKoreanLine = (line, cfg) => {
 
 // Clean a Korean string: remove leading/trailing junk, keep Korean + basic punctuation
 const cleanKoreanText = (s, cfg) => {
+  if (cfg.isHan) s = s.replace(/([\p{Script=Han}，。！？、])\s+(?=[\p{Script=Han}，。！？、])/gu, '$1');
   return s
     .replace(cfg.leading, '')   // strip leading non-script chars
     .replace(cfg.trailing, '') // strip trailing junk (keep sentence punctuation)
@@ -783,7 +944,7 @@ const extractKoreanItems = (rawText, cfg) => {
     const hasSpace = /\s/.test(line);
     
     // Treat as a sentence if it has sentence-ending punctuation or multiple words
-    if (hasSentenceEnding || (hasSpace && line.length > 8)) {
+    if (hasSentenceEnding || (hasSpace && line.length > 8) || (cfg.isHan && line.length >= 6)) {
       if (!seen.has(line)) {
         seen.add(line);
         items.push({ korean: line, isLikelyWord: false });
@@ -791,7 +952,7 @@ const extractKoreanItems = (rawText, cfg) => {
     } else {
       // Short standalone word
       const clean = line.replace(/[\s.,!?。，！？:：;；]/g, '');
-      if (clean && countKorean(clean, cfg) >= 1 && clean.length >= 2 && !seen.has(clean)) {
+      if (clean && countKorean(clean, cfg) >= 1 && clean.length >= (cfg.isHan ? 1 : 2) && !seen.has(clean)) {
         seen.add(clean);
         items.push({ korean: clean, isLikelyWord: true });
       }
@@ -803,6 +964,7 @@ const extractKoreanItems = (rawText, cfg) => {
 function KoreanNotebook() {
   const [notes, setNotes] = useState([]);
   const [customLib, setCustomLib] = useState({});
+  const [dataOwner, setDataOwner] = useState(null); // 内存里的笔记属于哪个笔记本
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState('all');
   const [showStarredOnly, setShowStarredOnly] = useState(false);
@@ -833,6 +995,12 @@ function KoreanNotebook() {
   });
   const nb = NOTEBOOKS.find(n => n.id === notebookId) || NOTEBOOKS[0];
 
+  const [, setJyutpingReady] = useState(false);
+  useEffect(() => {
+    if (nb.hasJyutping) loadJyutpingLib().then(() => setJyutpingReady(true)).catch(() => {});
+  }, [notebookId]);
+  const jyutpingOf = (text, manual) => nb.hasJyutping ? (manual || jyutpingString(autoJyutping(text))) : '';
+
   const switchNotebook = (id) => {
     if (id === notebookId) return;
     setEditingId(null);
@@ -854,7 +1022,7 @@ function KoreanNotebook() {
   }, [notebookId]);
 
   const [form, setForm] = useState({
-    type: 'word', korean: '', meaning: '', example: '', note: '', source: 'duolingo', starred: false,
+    type: 'word', korean: '', meaning: '', example: '', note: '', jyutping: '', source: 'duolingo', starred: false,
   });
 
   const koreanInputRef = useRef(null);
@@ -907,18 +1075,20 @@ function KoreanNotebook() {
         if (r && JSON.parse(r.value).length >= 3) setShowBackupBanner(true);
       }
     } catch (e) {}
+    setDataOwner(notebookId);
     setLoading(false);
   }, [notebookId]);
 
   useEffect(() => {
-    if (loading) return;
+    // 切换笔记本的瞬间，内存里还是上一个笔记本的内容，不能写进新笔记本
+    if (loading || dataOwner !== notebookId) return;
     lsSet(getStorageKeys(notebookId).notesKey, JSON.stringify(notes));
-  }, [notes, loading, notebookId]);
+  }, [notes, loading, notebookId, dataOwner]);
 
   useEffect(() => {
-    if (loading) return;
+    if (loading || dataOwner !== notebookId) return;
     lsSet(getStorageKeys(notebookId).libKey, JSON.stringify(customLib));
-  }, [customLib, loading, notebookId]);
+  }, [customLib, loading, notebookId, dataOwner]);
 
   // ---------- 云同步 ----------
   const [syncCode, setSyncCode] = useState(() => {
@@ -940,11 +1110,11 @@ function KoreanNotebook() {
   const syncPushTimerRef = useRef(null);
 
   const buildSyncSnapshot = () => {
-    // 收集两个笔记本的数据：当前激活的笔记本直接用 React state（最新），
+    // 收集所有笔记本的数据：当前激活的笔记本直接用 React state（最新），
     // 没在用的那个笔记本从 localStorage 读（它的数据只会在那里）。
     const snapshot = { notebooks: {}, activeNotebookId: notebookId, updatedAt: Date.now() };
     NOTEBOOKS.forEach(n => {
-      if (n.id === notebookId) {
+      if (n.id === notebookId && dataOwner === notebookId) {
         snapshot.notebooks[n.id] = { notes, customLib };
       } else {
         const keys = getStorageKeys(n.id);
@@ -998,8 +1168,15 @@ function KoreanNotebook() {
     NOTEBOOKS.forEach(n => {
       const l = local.notebooks[n.id];
       const c = (remote.notebooks || {})[n.id] || { notes: [], customLib: {} };
+      // 旧版页面上传的数据里没有新笔记本：当作「没提到」，不当作「已清空」
+      const missing = !(remote.notebooks || {})[n.id];
       const cloudEmpty = !(c.notes || []).length && l.notes.length > 1;
-      if (firstTime || cloudEmpty) {
+      // 上次同步之后在本机新增或修改、还没传上去的笔记，不能被云端覆盖掉
+      const pending = l.notes.filter(x => (x.updatedAt || 0) > lastSyncedAtRef.current);
+      if (!firstTime && !cloudEmpty && !missing && pending.length) {
+        result.notebooks[n.id] = { ...c, notes: mergeNotes(c.notes, pending) };
+        keptLocal = true;
+      } else if (firstTime || cloudEmpty || missing) {
         result.notebooks[n.id] = { notes: mergeNotes(c.notes, l.notes), customLib: { ...l.customLib, ...(c.customLib || {}) } };
         if (l.notes.length) keptLocal = true;
       } else {
@@ -1115,7 +1292,7 @@ function KoreanNotebook() {
   }, [form.korean]);
 
   const resetForm = () => {
-    setForm({ type: 'word', korean: '', meaning: '', example: '', note: '', source: 'duolingo', starred: false });
+    setForm({ type: 'word', korean: '', meaning: '', example: '', note: '', jyutping: '', source: 'duolingo', starred: false });
     setEditingId(null);
     typeManuallySet.current = false;
   };
@@ -1128,10 +1305,12 @@ function KoreanNotebook() {
 
   const handleSubmit = () => {
     if (!form.korean.trim()) return; // meaning is optional now
+    const { jyutping, ...rest } = form;
+    const fields = nb.hasJyutping ? { ...rest, jyutping: jyutping.trim() } : rest;
     if (editingId) {
-      setNotes(notes.map(n => n.id === editingId ? { ...n, ...form, updatedAt: Date.now() } : n));
+      setNotes(notes.map(n => n.id === editingId ? { ...n, ...fields, updatedAt: Date.now() } : n));
     } else {
-      const n = { ...form, id: Date.now().toString() + Math.random().toString(36).slice(2, 6), createdAt: Date.now(), updatedAt: Date.now() };
+      const n = { ...fields, id: Date.now().toString() + Math.random().toString(36).slice(2, 6), createdAt: Date.now(), updatedAt: Date.now() };
       setNotes([n, ...notes]);
     }
     resetForm();
@@ -1139,7 +1318,7 @@ function KoreanNotebook() {
   };
 
   const handleEdit = (note) => {
-    setForm({ type: note.type, korean: note.korean, meaning: note.meaning, example: note.example || '', note: note.note || '', source: note.source || 'duolingo', starred: note.starred || false });
+    setForm({ type: note.type, korean: note.korean, meaning: note.meaning, example: note.example || '', note: note.note || '', jyutping: note.jyutping || '', source: note.source || 'duolingo', starred: note.starred || false });
     setEditingId(note.id);
     typeManuallySet.current = true;
     setShowForm(true);
@@ -1163,7 +1342,7 @@ function KoreanNotebook() {
   };
 
   const copyPromptForClaude = async (note) => {
-    const prompt = '请为' + nb.langChar + '单词「' + note.korean + '」（意思：' + note.meaning + '）生成 3 个生活化的实用例句。\n\n要求：\n- 简短、贴近日常生活\n- 难度适合初级到中级学习者\n- 自然口语风格\n\n请严格按以下 JSON 格式返回：\n\n```json\n{\n  "' + note.korean + '": [\n    {"ko": "' + nb.langChar + '例句1", "zh": "中文翻译", "scene": "场景标签"},\n    {"ko": "' + nb.langChar + '例句2", "zh": "中文翻译", "scene": "场景标签"},\n    {"ko": "' + nb.langChar + '例句3", "zh": "中文翻译", "scene": "场景标签"}\n  ]\n}\n```';
+    const prompt = '请为' + nb.langChar + '单词「' + note.korean + '」（意思：' + note.meaning + '）生成 3 个生活化的实用例句。\n\n要求：\n- 简短、贴近日常生活\n- 难度适合初级到中级学习者\n- 自然口语风格\n' + (nb.id === 'cantonese' ? '- 用香港日常粤语口语，不要写成普通话书面语\n' : '') + '\n请严格按以下 JSON 格式返回：\n\n```json\n{\n  "' + note.korean + '": [\n    {"ko": "' + nb.langChar + '例句1", "zh": "中文翻译", "scene": "场景标签"},\n    {"ko": "' + nb.langChar + '例句2", "zh": "中文翻译", "scene": "场景标签"},\n    {"ko": "' + nb.langChar + '例句3", "zh": "中文翻译", "scene": "场景标签"}\n  ]\n}\n```';
     try {
       await navigator.clipboard.writeText(prompt);
       setCopiedId(note.id);
@@ -1228,7 +1407,7 @@ function KoreanNotebook() {
     const compressed = await compressImage(file);
     const formData = new FormData();
     formData.append('apikey', OCR_API_KEY);
-    formData.append('language', nb.id === 'thai' ? 'tha' : 'kor');
+    formData.append('language', nb.id === 'thai' ? 'tha' : nb.id === 'cantonese' ? 'cht' : 'kor');
     formData.append('OCREngine', '2');
     formData.append('scale', 'true');        // upscale small text for better accuracy
     formData.append('detectOrientation', 'true');
@@ -1261,7 +1440,7 @@ function KoreanNotebook() {
   // Tesseract fallback OCR
   const tesseractOcr = async (files, onProgress) => {
     if (!window.Tesseract) throw new Error('Tesseract not loaded');
-    const worker = await Tesseract.createWorker(nb.id === 'thai' ? 'tha' : 'kor', 1, {
+    const worker = await Tesseract.createWorker(nb.id === 'thai' ? 'tha' : nb.id === 'cantonese' ? 'chi_tra' : 'kor', 1, {
       logger: (m) => {
         if (m.status === 'recognizing text') onProgress(Math.round(m.progress * 100));
       }
@@ -1453,9 +1632,27 @@ function KoreanNotebook() {
       if (!proceed) return false;
     }
     const map = new Map(notes.map(n => [n.id, n]));
+    const sameText = new Set(notes.map(n => n.type + '|' + n.korean));
     let added = 0, updated = 0;
-    imported.forEach(n => {
-      if (!n || !n.id || !n.korean) return;
+    imported.forEach((raw, i) => {
+      if (!raw) return;
+      const { yue, zh, ...n } = raw;
+      n.korean = String(n.korean || yue || raw.ko || '').trim();
+      if (!n.korean) return;
+      n.type = TYPES.some(t => t.id === n.type) ? n.type : (detectType(n.korean, nb.id) || 'word');
+      n.meaning = String(n.meaning || zh || '');
+      if (!n.id) {
+        // Claude 给的词条没有 id：已有同样内容就跳过，否则补全
+        const key = n.type + '|' + n.korean;
+        if (sameText.has(key)) return;
+        sameText.add(key);
+        if (n.type === 'grammar' && !n.note) n.note = n.meaning;
+        const now = Date.now();
+        n.id = now + '_' + i + Math.random().toString(36).slice(2, 6);
+        n.createdAt = now - i;
+        n.updatedAt = now;
+        n.source = n.source || 'other';
+      }
       const ex = map.get(n.id);
       // Ensure starred field exists
       const note = { ...n, starred: n.starred || false };
@@ -1485,8 +1682,9 @@ function KoreanNotebook() {
         const newLib = { ...customLib };
         for (const [word, examples] of Object.entries(data)) {
           if (!Array.isArray(examples)) continue;
-          const valid = examples.filter(e => e && e.ko && e.zh).map(e => ({
-            ko: String(e.ko), zh: String(e.zh), scene: String(e.scene || ''),
+          const valid = examples.filter(e => e && (e.ko || e.yue) && e.zh).map(e => ({
+            ko: String(e.ko || e.yue), zh: String(e.zh), scene: String(e.scene || ''),
+            ...(e.jyutping ? { jyutping: String(e.jyutping) } : {}),
           }));
           if (valid.length === 0) continue;
           if (newLib[word]) updated++; else added++;
@@ -1529,7 +1727,7 @@ function KoreanNotebook() {
     if (activeTab !== 'all' && n.type !== activeTab) return false;
     if (search) {
       const q = search.toLowerCase();
-      return n.korean.toLowerCase().includes(q) || n.meaning.toLowerCase().includes(q) ||
+      return n.korean.toLowerCase().includes(q) || (n.meaning || '').toLowerCase().includes(q) || jyutpingOf(n.korean, n.jyutping).toLowerCase().includes(q) ||
         (n.example || '').toLowerCase().includes(q) || (n.note || '').toLowerCase().includes(q);
     }
     return true;
@@ -1548,6 +1746,57 @@ function KoreanNotebook() {
 
   const builtinCount = nb.id === 'korean' ? Object.keys(BUILTIN_LIBRARY).length : 0;
   const customCount = Object.keys(customLib).length;
+
+  // 粤拼自动生成；橙色的字可以点开换读音，核对或修改后才存进这条笔记
+  const jyAuto = nb.hasJyutping ? autoJyutping(form.korean) : [];
+  const jyManual = (form.jyutping || '').trim();
+  const jyParts = jyManual ? jyManual.split(/\s+/) : jyAuto.map(x => x.jp);
+  const jyByChar = jyAuto.length > 0 && jyParts.length === jyAuto.length;
+  const jyUnsure = !jyManual && jyAuto.some(x => x.unsure);
+  const jyLink = { background: 'transparent', border: 'none', cursor: 'pointer', padding: '2px 6px', color: '#8B6F47', fontSize: 12 };
+  const setJyutping = (v) => setForm(f => ({ ...f, jyutping: v }));
+  const jyutpingField = nb.hasJyutping && (jyAuto.length > 0 || jyManual) ? (
+    <div>
+      <div style={{ fontSize: 12, color: jyUnsure ? '#C2410C' : '#8B6F47', letterSpacing: 1, marginBottom: 6, display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+        <span>{jyManual ? '粤拼（已核对）' : jyUnsure ? '粤拼（橙色的字请核对）' : '粤拼（自动生成）'}</span>
+        <span>
+          {jyUnsure && <button type="button" style={jyLink} onClick={() => setJyutping(jyParts.join(' '))}>确认无误</button>}
+          {jyManual && jyAuto.length > 0 && <button type="button" style={jyLink} onClick={() => setJyutping('')}>恢复自动</button>}
+        </span>
+      </div>
+      {jyByChar ? (
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+          {jyAuto.map((x, i) => {
+            const cur = jyParts[i];
+            const mark = !jyManual && x.unsure;
+            const opts = x.options.includes(cur) ? x.options : [cur, ...x.options];
+            return (
+              <label key={i} style={{ position: 'relative', textAlign: 'center', padding: '4px 8px', borderRadius: 8, background: mark ? '#FFEDD5' : '#FFFFFF', border: '1px solid ' + (mark ? '#EA580C' : '#E8DFD0') }}>
+                <div style={{ fontSize: 12, color: mark ? '#C2410C' : 'var(--accent-brown)' }}>{cur}</div>
+                <div style={{ fontFamily: nb.fontFamily, fontSize: 17, color: '#2C2416' }}>{x.han}</div>
+                <select aria-label={x.han + ' 的读音'} value={cur}
+                  onChange={(e) => {
+                    let v = e.target.value;
+                    if (v === 'other') {
+                      v = (window.prompt('输入「' + x.han + '」的粤拼（带声调数字），例如 ' + cur, cur) || '').trim().toLowerCase();
+                      if (!v) return;
+                      if (!/^[a-z]+[1-6]$/.test(v)) { window.alert('格式不对，应是字母加声调 1-6，例如 goi1'); return; }
+                    }
+                    setJyutping(jyParts.map((p, k) => k === i ? v : p).join(' '));
+                  }}
+                  style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', opacity: 0, cursor: 'pointer', fontSize: 16 }}>
+                  {opts.map(o => <option key={o} value={o}>{o}</option>)}
+                  <option value="other">其他…</option>
+                </select>
+              </label>
+            );
+          })}
+        </div>
+      ) : (
+        <input type="text" className="form-input" autoCapitalize="off" autoCorrect="off" value={form.jyutping} onChange={(e) => setJyutping(e.target.value)} />
+      )}
+    </div>
+  ) : null;
 
   if (loading) {
     return (
@@ -1576,7 +1825,7 @@ function KoreanNotebook() {
 
       <header style={{ padding: '40px 24px 24px', borderBottom: '1px solid #E8DFD0' }}>
         <div style={{ maxWidth: 720, margin: '0 auto' }}>
-          <div style={{ display: 'flex', gap: 8, marginBottom: 20 }}>
+          <div style={{ display: 'flex', gap: 8, marginBottom: 20, flexWrap: 'wrap' }}>
             {NOTEBOOKS.map(n => (
               <button key={n.id} className="notebook-pill" onClick={() => switchNotebook(n.id)}
                 style={{
@@ -1628,12 +1877,12 @@ function KoreanNotebook() {
       <main style={{ maxWidth: 720, margin: '0 auto', padding: '24px' }}>
         <div style={{ position: 'relative', marginBottom: 20 }}>
           <div style={{ position: 'absolute', left: 16, top: '50%', transform: 'translateY(-50%)', color: '#8B6F47' }}><SearchIcon size={18} /></div>
-          <input type="text" placeholder="搜索单词、释义、例句..." value={search} onChange={(e) => setSearch(e.target.value)}
+          <input type="text" placeholder={'搜索' + typeLabelOf(nb, 'word') + '、释义、例句...'} value={search} onChange={(e) => setSearch(e.target.value)}
             style={{ width: '100%', padding: '14px 16px 14px 44px', border: '2px solid #E8DFD0', background: '#FAF7F2', borderRadius: 14, fontSize: 15, color: '#2C2416' }} />
         </div>
 
         <div style={{ display: 'flex', gap: 8, marginBottom: 24, overflowX: 'auto', paddingBottom: 4, alignItems: 'center' }}>
-          {[{ id: 'all', label: '全部', count: counts.all }, { id: 'word', label: '单词', count: counts.word }, { id: 'grammar', label: '语法', count: counts.grammar }, { id: 'sentence', label: '例句', count: counts.sentence }].map(tab => (
+          {[{ id: 'all', label: '全部', count: counts.all }, ...typesFor(nb).map(t => ({ id: t.id, label: t.label, count: counts[t.id] }))].map(tab => (
             <button key={tab.id} onClick={() => setActiveTab(tab.id)} className={activeTab === tab.id ? 'tab-active' : ''}
               style={{ padding: '10px 18px', background: '#FFFFFF', color: '#2C2416', border: '1px solid #E8DFD0', borderRadius: 24, fontSize: 14, fontWeight: 500, cursor: 'pointer', whiteSpace: 'nowrap', transition: 'all 0.2s' }}>
               {tab.label}<span style={{ marginLeft: 6, fontSize: 12, opacity: 0.6 }}>{tab.count}</span>
@@ -1669,7 +1918,7 @@ function KoreanNotebook() {
                   <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 12, marginBottom: 10 }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                       <span className="type-pill" style={{ background: note.type === 'word' ? '#FFF4E0' : note.type === 'grammar' ? '#FFE8E8' : '#E8F4FF', color: note.type === 'word' ? 'var(--accent-brown)' : note.type === 'grammar' ? '#A03030' : '#2C5282' }}>
-                        {typeInfo.label}
+                        {typeLabelOf(nb, typeInfo.id)}
                       </span>
                       <span style={{ fontSize: 12, color: sourceInfo.color, display: 'flex', alignItems: 'center', gap: 4 }}>
                         <SourceIconComp size={12} color={sourceInfo.color} />{sourceInfo.label}
@@ -1690,6 +1939,10 @@ function KoreanNotebook() {
                     <div style={{ fontFamily: nb.fontFamily, fontSize: 24, fontWeight: 700, color: '#2C2416', lineHeight: 1.3, flex: 1, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{note.korean}</div>
                     <SpeakerButton text={note.korean} size={18} lang={nb.ttsLang} />
                   </div>
+
+                  {jyutpingOf(note.korean, note.jyutping) && (
+                    <JyutpingText text={note.korean} manual={note.jyutping} style={{ marginBottom: 4 }} />
+                  )}
 
                   {note.type === 'grammar' ? (
                     note.note && (
@@ -1718,7 +1971,7 @@ function KoreanNotebook() {
                           <div style={{ fontSize: 11, color: '#8B6F47', letterSpacing: 1, marginBottom: 6, textTransform: 'uppercase' }}>我的例句</div>
                           {note.example.split('\n').filter(Boolean).map((line, i) => (
                             <div key={i} style={{ display: 'flex', alignItems: 'flex-start', gap: 6, padding: '6px 0' }}>
-                              <div style={{ fontFamily: nb.fontFamily, fontSize: 16, color: '#2C2416', lineHeight: 1.6, flex: 1, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{line}</div>
+                              <div style={{ fontFamily: nb.fontFamily, fontSize: 16, color: '#2C2416', lineHeight: 1.6, flex: 1, whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{line}{jyutpingOf(line) && <JyutpingText text={line} size={12} />}</div>
                               <SpeakerButton text={line} size={14} lang={nb.ttsLang} />
                             </div>
                           ))}
@@ -1749,6 +2002,7 @@ function KoreanNotebook() {
                                     <div style={{ fontFamily: nb.fontFamily, fontSize: 16, color: '#2C2416', lineHeight: 1.5, flex: 1 }}>{ex.ko}</div>
                                     <SpeakerButton text={ex.ko} size={14} lang={nb.ttsLang} />
                                   </div>
+                                  {jyutpingOf(ex.ko, ex.jyutping) && <JyutpingText text={ex.ko} manual={ex.jyutping} size={12} style={{ marginBottom: 2 }} />}
                                   <div style={{ fontSize: 13, color: '#6B5638', lineHeight: 1.5, marginBottom: 8 }}>{ex.zh}</div>
                                   <button onClick={() => adoptExample(note.id, ex.ko + ' (' + ex.zh + ')')}
                                     style={{ background: 'transparent', border: '1px solid var(--accent-brown)', color: 'var(--accent-brown)', padding: '4px 10px', borderRadius: 8, fontSize: 12, cursor: 'pointer' }}>
@@ -1873,9 +2127,7 @@ function KoreanNotebook() {
                           style={{ width: 20, height: 20, accentColor: 'var(--accent-brown)', cursor: 'pointer' }} />
                         <select value={item.type} onChange={(e) => updateOcrItem(item.id, 'type', e.target.value)}
                           style={{ padding: '4px 8px', borderRadius: 6, border: '1px solid #E8DFD0', background: '#FAF7F2', fontSize: 12 }}>
-                          <option value="word">单词</option>
-                          <option value="grammar">语法</option>
-                          <option value="sentence">例句</option>
+                          {typesFor(nb).map(t => <option key={t.id} value={t.id}>{t.label}</option>)}
                         </select>
                         {ocrTotalFiles > 1 && item.sourceFile && (
                           <span style={{ fontSize: 11, color: '#5B8DEF', padding: '2px 8px', background: '#E8F0FF', borderRadius: 8 }}>
@@ -1892,6 +2144,7 @@ function KoreanNotebook() {
                           style={{ flex: 1, padding: '8px 10px', border: '1px solid #E8DFD0', borderRadius: 8, fontSize: 16, fontFamily: nb.fontFamily, fontWeight: 500, background: '#FAF7F2', color: '#2C2416' }} />
                         <SpeakerButton text={item.korean} size={16} lang={nb.ttsLang} />
                       </div>
+                      {jyutpingOf(item.korean) && <JyutpingText text={item.korean} size={13} style={{ margin: '0 0 8px 2px' }} />}
                       <input type="text" value={item.meaning} onChange={(e) => updateOcrItem(item.id, 'meaning', e.target.value)}
                         placeholder={item.meaning ? '' : '请补充中文释义'}
                         style={{ width: '100%', padding: '8px 10px', border: '1px solid ' + (item.meaning ? '#E8DFD0' : '#F5A623'), borderRadius: 8, fontSize: 14, background: '#FAF7F2', color: '#2C2416' }} />
@@ -1899,7 +2152,7 @@ function KoreanNotebook() {
                   ))}
                 </div>
                 <div style={{ background: '#FFF8E8', borderRadius: 10, padding: 10, fontSize: 12, color: '#8B6F47', marginBottom: 16, lineHeight: 1.5 }}>
-                  💡 提示：库中已有的词会自动填中文释义。释义可以留空（之后在笔记里点编辑随时补充）。{'可以编辑' + nb.langChar + '修正识别错误。'}
+                  💡 提示：库中已有的词会自动填中文释义。释义可以留空（之后在笔记里点编辑随时补充）。{'可以编辑' + nb.langChar + '修正识别错误。'}{nb.id === 'cantonese' && '图里的普通话翻译和按钮文字也会被识别出来，不需要的请取消勾选。'}
                 </div>
               </>
             )}
@@ -2020,14 +2273,14 @@ function KoreanNotebook() {
         <div style={{ position: 'fixed', inset: 0, background: 'rgba(44, 36, 22, 0.4)', backdropFilter: 'blur(4px)', display: 'flex', alignItems: 'flex-end', justifyContent: 'center', zIndex: 200 }} onClick={() => setShowImportModal(false)}>
           <div style={{ background: '#FAF7F2', borderRadius: '24px 24px 0 0', padding: '28px 24px', width: '100%', maxWidth: 600, maxHeight: '85vh', overflowY: 'auto' }} onClick={(e) => e.stopPropagation()}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
-              <h2 style={{ fontFamily: nb.fontFamily, fontSize: 22, margin: 0, color: '#2C2416' }}>导入单词 / 例句</h2>
+              <h2 style={{ fontFamily: nb.fontFamily, fontSize: 22, margin: 0, color: '#2C2416' }}>导入{typeLabelOf(nb, 'word')} / {nb.id === 'cantonese' ? '句子 / 语法' : '例句'}</h2>
               <button onClick={() => setShowImportModal(false)} style={{ background: 'transparent', border: 'none', cursor: 'pointer', color: '#8B6F47' }}><XIcon size={24} /></button>
             </div>
             <div style={{ fontSize: 14, color: '#4A3F2A', marginBottom: 14, lineHeight: 1.6 }}>
-              把 Claude 给的 JSON（单词或例句都可以）整段粘贴到下面，或直接选择文件：
+              把 Claude 给的 JSON（{nb.id === 'cantonese' ? '词语、句子、语法或例句' : '单词或例句'}都可以）整段粘贴到下面，或直接选择文件：
             </div>
             <textarea value={importText} onChange={(e) => setImportText(e.target.value)}
-              placeholder={nb.id === 'thai' ? '例如：&#10;```json&#10;{&#10;  "รัก": [&#10;    {"ko": "รักนะ", "zh": "我爱你。", "scene": "表白"}&#10;  ]&#10;}&#10;```' : '例如：&#10;```json&#10;{&#10;  "사랑": [&#10;    {"ko": "사랑해요.", "zh": "我爱你。", "scene": "表白"}&#10;  ]&#10;}&#10;```'}
+              placeholder={nb.id === 'cantonese' ? '例如：\n[\n  {"type": "word", "yue": "唔該", "zh": "谢谢；劳驾"},\n  {"type": "sentence", "yue": "你食咗飯未呀？", "zh": "你吃饭了吗？"},\n  {"type": "grammar", "yue": "V + 咗", "note": "表示动作已完成"}\n]' : nb.id === 'thai' ? '例如：\n```json\n{\n  "รัก": [\n    {"ko": "รักนะ", "zh": "我爱你。", "scene": "表白"}\n  ]\n}\n```' : '例如：\n```json\n{\n  "사랑": [\n    {"ko": "사랑해요.", "zh": "我爱你。", "scene": "表白"}\n  ]\n}\n```'}
               rows={10}
               style={{ width: '100%', padding: 12, border: '2px solid #E8DFD0', background: '#FFFFFF', borderRadius: 12, fontSize: 13, fontFamily: 'monospace', color: '#2C2416', resize: 'vertical' }} />
             <div style={{ display: 'flex', gap: 8, marginTop: 16, justifyContent: 'flex-end' }}>
@@ -2056,7 +2309,7 @@ function KoreanNotebook() {
               </div>
             </div>
             <div style={{ display: 'flex', gap: 6, marginBottom: 16 }}>
-              {TYPES.map(t => {
+              {typesFor(nb).map(t => {
                 const TypeBtnIcon = t.icon;
                 return (
                   <button key={t.id} onClick={() => { typeManuallySet.current = true; setForm({ ...form, type: t.id }); }}
@@ -2074,8 +2327,9 @@ function KoreanNotebook() {
                       <span>{nb.langWord} *</span>
                       {form.korean && <SpeakerButton text={form.korean} size={14} lang={nb.ttsLang} />}
                     </label>
-                    <input ref={koreanInputRef} type="text" className={'form-input ' + nb.fontClass} placeholder={nb.placeholder} value={form.korean} onChange={(e) => setForm({ ...form, korean: e.target.value })} style={{ fontFamily: nb.fontFamily }} />
+                    <input ref={koreanInputRef} type="text" className={'form-input ' + nb.fontClass} placeholder={nb.placeholder} value={form.korean} onChange={(e) => setForm({ ...form, korean: e.target.value, jyutping: '' })} style={{ fontFamily: nb.fontFamily }} />
                   </div>
+                  {jyutpingField}
                   <div>
                     <label style={{ fontSize: 12, color: '#8B6F47', letterSpacing: 1, textTransform: 'uppercase', marginBottom: 6, display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
                       <span>中文释义（可留空）</span>
@@ -2085,7 +2339,7 @@ function KoreanNotebook() {
                   </div>
                   <div>
                     <label style={{ fontSize: 12, color: '#8B6F47', letterSpacing: 1, textTransform: 'uppercase', marginBottom: 6, display: 'block' }}>例句</label>
-                    <textarea className="form-input" placeholder={nb.id === 'thai' ? 'ผมเป็นนักเรียน (我是学生。)' : '저는 학생입니다. (我是学生。)'} value={form.example} onChange={(e) => setForm({ ...form, example: e.target.value })} rows={2} style={{ resize: 'vertical', fontFamily: nb.fontFamily, whiteSpace: 'pre-wrap', wordBreak: 'break-word', minHeight: 80 }} />
+                    <textarea className="form-input" placeholder={nb.id === 'cantonese' ? '唔該晒！(太谢谢了！)' : nb.id === 'thai' ? 'ผมเป็นนักเรียน (我是学生。)' : '저는 학생입니다. (我是学生。)'} value={form.example} onChange={(e) => setForm({ ...form, example: e.target.value })} rows={2} style={{ resize: 'vertical', fontFamily: nb.fontFamily, whiteSpace: 'pre-wrap', wordBreak: 'break-word', minHeight: 80 }} />
                   </div>
                   <div>
                     <label style={{ fontSize: 12, color: '#8B6F47', letterSpacing: 1, textTransform: 'uppercase', marginBottom: 6, display: 'block' }}>备注（用法、易混淆点等）</label>
@@ -2101,8 +2355,9 @@ function KoreanNotebook() {
                       <span>语法知识点 *</span>
                       {form.korean && <SpeakerButton text={form.korean} size={14} lang={nb.ttsLang} />}
                     </label>
-                    <input ref={koreanInputRef} type="text" className={'form-input ' + nb.fontClass} placeholder={nb.id === 'thai' ? '-ครับ/-ค่ะ' : '-았/었어요'} value={form.korean} onChange={(e) => setForm({ ...form, korean: e.target.value })} style={{ fontFamily: nb.fontFamily }} />
+                    <input ref={koreanInputRef} type="text" className={'form-input ' + nb.fontClass} placeholder={nb.id === 'cantonese' ? 'V + 咗' : nb.id === 'thai' ? '-ครับ/-ค่ะ' : '-았/었어요'} value={form.korean} onChange={(e) => setForm({ ...form, korean: e.target.value, jyutping: '' })} style={{ fontFamily: nb.fontFamily }} />
                   </div>
+                  {jyutpingField}
                   <div>
                     <label style={{ fontSize: 12, color: '#8B6F47', letterSpacing: 1, textTransform: 'uppercase', marginBottom: 6, display: 'block' }}>详细解析</label>
                     <textarea className="form-input" placeholder={"用法说明、变化规则、使用场景...\n\n支持多行和段落格式"} value={form.note} onChange={(e) => setForm({ ...form, note: e.target.value })} rows={8} style={{ resize: 'vertical', minHeight: 160, whiteSpace: 'pre-wrap', wordBreak: 'break-word', width: '100%', boxSizing: 'border-box' }} />
@@ -2117,8 +2372,9 @@ function KoreanNotebook() {
                       <span>{nb.sentenceLangWord} *</span>
                       {form.korean && <SpeakerButton text={form.korean} size={14} lang={nb.ttsLang} />}
                     </label>
-                    <textarea ref={koreanInputRef} className={'form-input ' + nb.fontClass} placeholder={nb.placeholder} value={form.korean} onChange={(e) => setForm({ ...form, korean: e.target.value })} rows={2} style={{ resize: 'vertical', fontFamily: nb.fontFamily, whiteSpace: 'pre-wrap', wordBreak: 'break-word', minHeight: 80 }} />
+                    <textarea ref={koreanInputRef} className={'form-input ' + nb.fontClass} placeholder={nb.placeholder} value={form.korean} onChange={(e) => setForm({ ...form, korean: e.target.value, jyutping: '' })} rows={2} style={{ resize: 'vertical', fontFamily: nb.fontFamily, whiteSpace: 'pre-wrap', wordBreak: 'break-word', minHeight: 80 }} />
                   </div>
+                  {jyutpingField}
                   <div>
                     <label style={{ fontSize: 12, color: '#8B6F47', letterSpacing: 1, textTransform: 'uppercase', marginBottom: 6, display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
                       <span>释义</span>
