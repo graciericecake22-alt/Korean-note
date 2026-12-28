@@ -87,8 +87,10 @@ module.exports = async function handler(req, res) {
         // 每天第一次写入前，把旧数据留一份，保存 30 天
         if (ids.some(id => count(old, id) > 0)) {
           const day = new Date().toISOString().slice(0, 10);
-          const b = await (await fetch(KV_URL + '/set/' + encodeURIComponent('korean-note:backup:' + code + ':' + day) + '?EX=2592000&NX=true', {
-            method: 'POST', headers: { ...headers, 'Content-Type': 'text/plain' }, body: cur.result,
+          const b = await (await fetch(KV_URL, {
+            method: 'POST',
+            headers: { ...headers, 'Content-Type': 'application/json' },
+            body: JSON.stringify(['SET', 'korean-note:backup:' + code + ':' + day, cur.result, 'EX', 2592000, 'NX']),
           })).json();
           if (b.error) {
             res.status(502).json({ ok: false, error: '云端备份失败，本次没有写入' });
