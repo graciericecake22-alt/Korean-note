@@ -107,6 +107,7 @@ const BACKUP_INTERVAL_DAYS = 7;
 const SYNC_API_URL = (location.hostname.endsWith('.vercel.app') || location.hostname === 'localhost')
   ? '/api/sync'
   : 'https://mermaidnotebook.vercel.app/api/sync';
+const SHARE_API_URL = SYNC_API_URL.replace('/api/sync', '/api/share');
 const SYNC_CODE_KEY = 'korean_notebook_sync_code';
 const SYNC_LAST_KEY = 'korean_notebook_sync_last'; // 这个入口上次同步到的云端版本 { code, at }
 const SYNC_POLL_INTERVAL = 20000; // 20 秒轮询一次，捕捉另一台设备的改动
@@ -1382,6 +1383,44 @@ function KoreanNotebook() {
   }, [notes, customLib, loading, syncCode, cloudReady]);
   // ---------- 云同步结束 ----------
 
+  // ---------- 只读链接（不读写本机笔记，只和 /api/share 通信） ----------
+  const [shareToken, setShareToken] = useState(null);
+  const [shareBusy, setShareBusy] = useState(false);
+  const [shareMessage, setShareMessage] = useState('');
+  const shareUrl = shareToken ? new URL(SHARE_API_URL, location.href).href + '?t=' + shareToken : '';
+  const callShare = async (action) => {
+    setShareBusy(true);
+    setShareMessage('');
+    try {
+      const res = await fetch(SHARE_API_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code: syncCode, action }),
+      });
+      const j = await res.json();
+      if (!res.ok || !j.ok) throw new Error((j && j.error) || '操作失败');
+      setShareToken(j.token || null);
+      if (action === 'revoke') setShareMessage('链接已停用');
+    } catch (e) {
+      setShareMessage('出错了：' + String((e && e.message) || e));
+    }
+    setShareBusy(false);
+  };
+  const copyShareUrl = async () => {
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      setShareMessage('已复制');
+    } catch (e) {
+      setShareMessage('复制失败，请长按上面的链接手动复制');
+    }
+  };
+  useEffect(() => {
+    setShareToken(null);
+    setShareMessage('');
+    if (showSyncModal && syncCode) callShare('status');
+  }, [showSyncModal, syncCode]);
+  // ---------- 只读链接结束 ----------
+
   useEffect(() => {
     if (editingId) return;
     if (typeManuallySet.current) return;
@@ -2344,7 +2383,7 @@ function KoreanNotebook() {
 
       {showSyncModal && (
         <div style={{ position: 'fixed', inset: 0, background: 'rgba(44, 36, 22, 0.4)', backdropFilter: 'blur(4px)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 200, padding: 20 }} onClick={() => setShowSyncModal(false)}>
-          <div style={{ background: '#FAF7F2', borderRadius: 20, padding: 28, width: '100%', maxWidth: 440 }} onClick={(e) => e.stopPropagation()}>
+          <div style={{ background: '#FAF7F2', borderRadius: 20, padding: 28, width: '100%', maxWidth: 440, maxHeight: '90vh', overflowY: 'auto' }} onClick={(e) => e.stopPropagation()}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
               <h2 style={{ fontFamily: nb.fontFamily, fontSize: 20, margin: 0, color: '#2C2416' }}>云同步</h2>
               <button onClick={() => setShowSyncModal(false)} style={{ background: 'transparent', border: 'none', cursor: 'pointer', color: '#8B6F47' }}><XIcon size={22} /></button>
@@ -2387,6 +2426,24 @@ function KoreanNotebook() {
                 <div style={{ display: 'flex', gap: 8 }}>
                   <button className="btn-ghost" style={{ flex: 1 }} onClick={() => pullFromCloud()}>立即拉取</button>
                   <button className="btn-ghost" style={{ flex: 1 }} onClick={() => pushToCloud()}>立即推送</button>
+                </div>
+                <div style={{ borderTop: '1px solid #E8DFD0', marginTop: 14, paddingTop: 14 }}>
+                  <div style={{ fontWeight: 600, color: '#2C2416' }}>只读链接</div>
+                  <div style={{ fontSize: 13, color: '#8B6F47', marginBottom: 10 }}>发给 Claude 用来复习。拿到链接的人能看到笔记，但不能修改，也看不到同步码。</div>
+                  {shareUrl ? (
+                    <>
+                      <input readOnly value={shareUrl} aria-label="只读链接" onFocus={(e) => e.target.select()}
+                        style={{ width: '100%', padding: '10px 12px', border: '1px solid #E8DFD0', background: '#FFFFFF', borderRadius: 10, fontSize: 16, color: '#2C2416' }} />
+                      <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+                        <button className="btn-primary" style={{ flex: 1, padding: '10px 12px' }} onClick={copyShareUrl}>复制链接</button>
+                        <button className="btn-ghost" style={{ flex: 1, padding: '10px 12px', color: '#A03030' }} disabled={shareBusy}
+                          onClick={() => { if (confirm('停用后，这个链接就打不开了。笔记不受影响。确定停用吗？')) callShare('revoke'); }}>停用链接</button>
+                      </div>
+                    </>
+                  ) : (
+                    <button className="btn-primary" style={{ width: '100%', padding: '10px 12px' }} disabled={shareBusy} onClick={() => callShare('create')}>{shareBusy ? '请稍等…' : '生成只读链接'}</button>
+                  )}
+                  {shareMessage && <div role="status" style={{ fontSize: 13, marginTop: 8 }}>{shareMessage}</div>}
                 </div>
                 <button onClick={disconnectSync} style={{ marginTop: 12, background: 'transparent', border: 'none', color: '#A03030', fontSize: 13, cursor: 'pointer', padding: 0 }}>停止同步</button>
               </div>
