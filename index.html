@@ -93,8 +93,8 @@ const CameraIcon = (p) => <Icon size={p.size} color={p.color} path={<><path d="M
 const StarIcon = (p) => <Icon size={p.size} color={p.color} fill={p.fill || 'none'} path={<polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/>} />;
 const CloudIcon = (p) => <Icon size={p.size} color={p.color} path={<path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/>} />;
 
-// OCR.space 识别 key 只存在每台设备自己的浏览器里，由用户在「词库」窗口填写。
-// 仓库是公开的：不要把 key 写进代码，也不要放进云同步、备份文件或只读链接。
+// OCR.space 识别 key：用户在「词库」窗口填一次，存在本机，并通过 /api/ocr-key 分享给同一个同步码的其他设备。
+// 仓库是公开的：不要把 key 写进代码，也不要放进笔记数据、备份文件或只读链接。
 const OCR_KEY_STORAGE = 'ocr_space_api_key';
 const getOcrKey = () => { try { return localStorage.getItem(OCR_KEY_STORAGE) || ''; } catch (e) { return ''; } };
 const STORAGE_KEY = 'korean_notes_v4';
@@ -109,7 +109,35 @@ const SYNC_API_URL = (location.hostname.endsWith('.vercel.app') || location.host
   ? '/api/sync'
   : 'https://mermaidnotebook.vercel.app/api/sync';
 const SHARE_API_URL = SYNC_API_URL.replace('/api/sync', '/api/share');
+const OCR_KEY_API_URL = SYNC_API_URL.replace('/api/sync', '/api/ocr-key');
 const SYNC_CODE_KEY = 'korean_notebook_sync_code';
+const callOcrKeyApi = async (action, key) => {
+  const code = localStorage.getItem(SYNC_CODE_KEY);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
+  try {
+    const res = await fetch(OCR_KEY_API_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code, action, key }),
+      signal: controller.signal,
+    });
+    const j = await res.json();
+    if (!res.ok || !j.ok) throw new Error((j && j.error) || '操作失败');
+    return j;
+  } finally { clearTimeout(timer); }
+};
+const hasSyncCode = () => { try { return !!localStorage.getItem(SYNC_CODE_KEY); } catch (e) { return false; } };
+// 从云端取 key 存到本机。返回是否拿到了和本机不同的 key；失败时不影响本机已有的 key。
+const fetchOcrKey = async () => {
+  if (!hasSyncCode()) return false;
+  try {
+    const { key } = await callOcrKeyApi('get');
+    if (!key || key === getOcrKey()) return false;
+    localStorage.setItem(OCR_KEY_STORAGE, key);
+    return true;
+  } catch (e) { return false; }
+};
 const SYNC_LAST_KEY = 'korean_notebook_sync_last'; // 这个入口上次同步到的云端版本 { code, at }
 const SYNC_POLL_INTERVAL = 20000; // 20 秒轮询一次，捕捉另一台设备的改动
 
@@ -1068,32 +1096,45 @@ const OcrKeyBox = () => {
   const [saved, setSaved] = useState(getOcrKey);
   const [input, setInput] = useState('');
   const [message, setMessage] = useState('');
-  const save = () => {
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { if (!getOcrKey()) fetchOcrKey().then(() => setSaved(getOcrKey())); }, []);
+  const save = async () => {
     const key = input.replace(/\s+/g, '');
     if (!/^[A-Za-z0-9_-]{8,64}$/.test(key)) { setMessage('这个 key 看起来不对，请从邮件里完整复制，只复制 key 本身'); return; }
     if (!lsSet(OCR_KEY_STORAGE, key)) { setMessage('保存失败，浏览器不允许存储'); return; }
     setSaved(key);
-    setInput('');
-    setMessage('已保存。识别一张图片，看到绿色提示就说明 key 可用');
+    if (!hasSyncCode()) { setInput(''); setMessage('已保存在这台设备。还没开启云同步，所以其他设备不会自动拿到'); return; }
+    setBusy(true);
+    try {
+      await callOcrKeyApi('set', key);
+      setInput('');
+      setMessage('已保存，其他同步的设备会自动使用，不用再填');
+    } catch (e) { setMessage('这台设备已保存，但没能分享给其他设备，请再点一次「保存」。原因：' + e.message); }
+    setBusy(false);
   };
-  const remove = () => {
-    if (!confirm('移除后，这台设备会改用本地识别，准确度较低。笔记不受影响。确定移除吗？')) return;
-    try { localStorage.removeItem(OCR_KEY_STORAGE); } catch (e) {}
-    setSaved('');
-    setMessage('已移除');
+  const remove = async () => {
+    if (!confirm('移除后会改用本地识别，准确度较低。笔记不受影响。确定移除吗？')) return;
+    setBusy(true);
+    try {
+      if (hasSyncCode()) await callOcrKeyApi('remove');
+      localStorage.removeItem(OCR_KEY_STORAGE);
+      setSaved('');
+      setMessage('已移除。其他已经用过这个 key 的设备，需要在那台设备上也移除');
+    } catch (e) { setMessage('移除失败，请稍后再试。原因：' + e.message); }
+    setBusy(false);
   };
   return (
     <div>
       <strong>🔑 识别 key：{saved ? '已填写（尾号 ' + saved.slice(-4) + '）' : '还没填写'}</strong><br />
-      只保存在这台设备的这个浏览器里，不会同步，也不会进入备份。其他设备要各填一次。
+      只需填一次，用同一个同步码的设备会自动使用。不会出现在公开代码、备份文件或只读链接里。
       <div style={{ display: 'flex', gap: 8, margin: '10px 0 6px' }}>
         <input type="password" autoComplete="off" className="form-input" aria-label="识别 key" value={input}
           placeholder={saved ? '粘贴新 key 可更换' : '粘贴识别 key'} onChange={(e) => { setInput(e.target.value); setMessage(''); }}
           style={{ flex: 1, minWidth: 0, padding: '10px 12px' }} />
-        <button className="btn-primary" style={{ padding: '10px 16px', whiteSpace: 'nowrap' }} disabled={!input.trim()} onClick={save}>保存</button>
+        <button className="btn-primary" style={{ padding: '10px 16px', whiteSpace: 'nowrap' }} disabled={busy || !input.trim()} onClick={save}>保存</button>
       </div>
       {message && <div role="status" style={{ color: '#8B5A2B' }}>{message}</div>}
-      {saved && <button onClick={remove} style={{ background: 'transparent', border: 'none', color: '#A03030', fontSize: 13, cursor: 'pointer', padding: '4px 0' }}>移除 key</button>}
+      {saved && <button disabled={busy} onClick={remove} style={{ background: 'transparent', border: 'none', color: '#A03030', fontSize: 13, cursor: 'pointer', padding: '4px 0' }}>移除 key</button>}
     </div>
   );
 };
@@ -1626,6 +1667,7 @@ function KoreanNotebook() {
 
   // 失败后自动重试一次（额度或 key 的问题重试没有意义，直接抛出）
   const cloudOcr = async (file, allowRetry) => {
+    if (!getOcrKey()) await fetchOcrKey();
     if (!getOcrKey()) throw Object.assign(new Error('no key'), { kind: 'nokey' });
     const compressed = await compressImage(file);
     const isKorean = nb.id !== 'thai' && nb.id !== 'cantonese';
@@ -1633,6 +1675,8 @@ function KoreanNotebook() {
     try {
       return await cloudOcrOnce(compressed, language);
     } catch (err) {
+      // 可能在另一台设备上换过 key：取一次云端的，不同才重试
+      if (err.kind === 'key' && await fetchOcrKey()) return await cloudOcrOnce(compressed, language);
       if (!allowRetry || err.kind === 'quota' || err.kind === 'key') throw err;
       console.warn('Cloud OCR retry:', err);
       await new Promise((res) => setTimeout(res, 1000));
@@ -1643,7 +1687,7 @@ function KoreanNotebook() {
 
   const describeCloudError = (e) => {
     if (!e) return '未知原因';
-    if (e.kind === 'nokey') return '这台设备还没有填写识别 key';
+    if (e.kind === 'nokey') return '还没有填写识别 key，或暂时没能从云端取到';
     const label = {
       quota: '免费次数用完了（手机流量可能和别人共用额度，可换 Wi-Fi 再试）',
       key: '识别 key 无效或被限制，需要更换 key',
