@@ -93,9 +93,10 @@ const CameraIcon = (p) => <Icon size={p.size} color={p.color} path={<><path d="M
 const StarIcon = (p) => <Icon size={p.size} color={p.color} fill={p.fill || 'none'} path={<polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/>} />;
 const CloudIcon = (p) => <Icon size={p.size} color={p.color} path={<path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/>} />;
 
-// ⚠️ OCR 云端识别 API Key（OCR.space 免费版，每月 25000 次）
-// 如需更换：去 https://ocr.space/ocrapi/freekey 用邮箱注册，把下面的 key 替换掉
-const OCR_API_KEY = 'K85808821188957';
+// OCR.space 识别 key 只存在每台设备自己的浏览器里，由用户在「词库」窗口填写。
+// 仓库是公开的：不要把 key 写进代码，也不要放进云同步、备份文件或只读链接。
+const OCR_KEY_STORAGE = 'ocr_space_api_key';
+const getOcrKey = () => { try { return localStorage.getItem(OCR_KEY_STORAGE) || ''; } catch (e) { return ''; } };
 const STORAGE_KEY = 'korean_notes_v4';
 const CUSTOM_LIB_KEY = 'korean_custom_library_v1';
 const BACKUP_REMINDER_KEY = 'korean_notes_last_backup_reminder';
@@ -1062,6 +1063,41 @@ const extractKoreanItems = (rawText, cfg) => {
   return items;
 };
 
+// 识别 key 输入框。只读写 OCR_KEY_STORAGE，不碰笔记。
+const OcrKeyBox = () => {
+  const [saved, setSaved] = useState(getOcrKey);
+  const [input, setInput] = useState('');
+  const [message, setMessage] = useState('');
+  const save = () => {
+    const key = input.replace(/\s+/g, '');
+    if (!/^[A-Za-z0-9_-]{8,64}$/.test(key)) { setMessage('这个 key 看起来不对，请从邮件里完整复制，只复制 key 本身'); return; }
+    if (!lsSet(OCR_KEY_STORAGE, key)) { setMessage('保存失败，浏览器不允许存储'); return; }
+    setSaved(key);
+    setInput('');
+    setMessage('已保存。识别一张图片，看到绿色提示就说明 key 可用');
+  };
+  const remove = () => {
+    if (!confirm('移除后，这台设备会改用本地识别，准确度较低。笔记不受影响。确定移除吗？')) return;
+    try { localStorage.removeItem(OCR_KEY_STORAGE); } catch (e) {}
+    setSaved('');
+    setMessage('已移除');
+  };
+  return (
+    <div>
+      <strong>🔑 识别 key：{saved ? '已填写（尾号 ' + saved.slice(-4) + '）' : '还没填写'}</strong><br />
+      只保存在这台设备的这个浏览器里，不会同步，也不会进入备份。其他设备要各填一次。
+      <div style={{ display: 'flex', gap: 8, margin: '10px 0 6px' }}>
+        <input type="password" autoComplete="off" className="form-input" aria-label="识别 key" value={input}
+          placeholder={saved ? '粘贴新 key 可更换' : '粘贴识别 key'} onChange={(e) => { setInput(e.target.value); setMessage(''); }}
+          style={{ flex: 1, minWidth: 0, padding: '10px 12px' }} />
+        <button className="btn-primary" style={{ padding: '10px 16px', whiteSpace: 'nowrap' }} disabled={!input.trim()} onClick={save}>保存</button>
+      </div>
+      {message && <div role="status" style={{ color: '#8B5A2B' }}>{message}</div>}
+      {saved && <button onClick={remove} style={{ background: 'transparent', border: 'none', color: '#A03030', fontSize: 13, cursor: 'pointer', padding: '4px 0' }}>移除 key</button>}
+    </div>
+  );
+};
+
 function KoreanNotebook() {
   const [notes, setNotes] = useState([]);
   const [customLib, setCustomLib] = useState({});
@@ -1088,6 +1124,7 @@ function KoreanNotebook() {
   const [ocrEngine, setOcrEngine] = useState('cloud');
   const [ocrUsedEngine, setOcrUsedEngine] = useState('cloud');
   const [ocrCloudError, setOcrCloudError] = useState('');
+  const [ocrKeyProblem, setOcrKeyProblem] = useState(false); // 没填 key 或 key 无效
   const [ocrItems, setOcrItems] = useState([]); // [{korean, meaning, type, selected, sourceFile}]
   const [ocrError, setOcrError] = useState('');
 
@@ -1546,7 +1583,7 @@ function KoreanNotebook() {
   const cloudOcrOnce = async (compressed, language) => {
     const fail = (kind, msg) => Object.assign(new Error(msg), { kind });
     const formData = new FormData();
-    formData.append('apikey', OCR_API_KEY);
+    formData.append('apikey', getOcrKey());
     formData.append('language', language);
     formData.append('OCREngine', '2');
     formData.append('scale', 'true');        // upscale small text for better accuracy
@@ -1589,6 +1626,7 @@ function KoreanNotebook() {
 
   // 失败后自动重试一次（额度或 key 的问题重试没有意义，直接抛出）
   const cloudOcr = async (file, allowRetry) => {
+    if (!getOcrKey()) throw Object.assign(new Error('no key'), { kind: 'nokey' });
     const compressed = await compressImage(file);
     const isKorean = nb.id !== 'thai' && nb.id !== 'cantonese';
     const language = nb.id === 'thai' ? 'tha' : nb.id === 'cantonese' ? 'cht' : 'auto';
@@ -1605,6 +1643,7 @@ function KoreanNotebook() {
 
   const describeCloudError = (e) => {
     if (!e) return '未知原因';
+    if (e.kind === 'nokey') return '这台设备还没有填写识别 key';
     const label = {
       quota: '免费次数用完了（手机流量可能和别人共用额度，可换 Wi-Fi 再试）',
       key: '识别 key 无效或被限制，需要更换 key',
@@ -1651,6 +1690,7 @@ function KoreanNotebook() {
     const ocrCfg = getOcrScriptConfig(nb.id);
     const seenKoreans = new Set();
     let cloudFailed = false;
+    setOcrKeyProblem(false);
     let cloudErrMsg = '';
     let usedEngine = 'cloud';
 
@@ -1674,6 +1714,7 @@ function KoreanNotebook() {
       } catch (err) {
         console.error('Cloud OCR failed on file ' + (i + 1) + ':', err);
         cloudErrMsg = describeCloudError(err);
+        if (err.kind === 'nokey' || err.kind === 'key') setOcrKeyProblem(true);
         cloudFailed = true;
         failedFiles.push(i);
       }
@@ -2259,6 +2300,10 @@ function KoreanNotebook() {
               </div>
             )}
 
+            {!ocrLoading && ocrKeyProblem && !ocrItems.some(i => i.imported) && (
+              <button className="btn-primary" style={{ width: '100%', padding: '10px 12px', marginBottom: 12 }} onClick={() => setShowLibInfo(true)}>填写识别 key</button>
+            )}
+
             {!ocrLoading && ocrItems.length > 0 && (
               <>
                 {ocrUsedEngine === 'tesseract' && (
@@ -2343,7 +2388,7 @@ function KoreanNotebook() {
 
       {showLibInfo && (
         <div style={{ position: 'fixed', inset: 0, background: 'rgba(44, 36, 22, 0.4)', backdropFilter: 'blur(4px)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 200, padding: 20 }} onClick={() => setShowLibInfo(false)}>
-          <div style={{ background: '#FAF7F2', borderRadius: 20, padding: 28, width: '100%', maxWidth: 500 }} onClick={(e) => e.stopPropagation()}>
+          <div style={{ background: '#FAF7F2', borderRadius: 20, padding: 28, width: '100%', maxWidth: 500, maxHeight: '90vh', overflowY: 'auto' }} onClick={(e) => e.stopPropagation()}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
               <h2 style={{ fontFamily: nb.fontFamily, fontSize: 20, margin: 0, color: '#2C2416' }}>例句库</h2>
               <button onClick={() => setShowLibInfo(false)} style={{ background: 'transparent', border: 'none', cursor: 'pointer', color: '#8B6F47' }}><XIcon size={22} /></button>
@@ -2370,11 +2415,13 @@ function KoreanNotebook() {
                 · 清晰的图（白底黑字，如多邻国分享卡片）识别最准<br />
                 · 深色 App 截图识别较难，可能有乱码，可手动编辑修正<br />
                 · 识别优先用云端引擎（更准），超额时自动转本地引擎<br /><br />
-                <strong>想让识别更准？注册免费 key：</strong><br />
-                1. 浏览器打开 ocr.space/ocrapi/freekey<br />
-                2. 填邮箱注册（免费，每月 25000 次）<br />
-                3. 邮箱收到 key 后，把它发给 Claude，<br />
-                &nbsp;&nbsp;&nbsp;让 Claude 帮你替换进代码即可
+                <OcrKeyBox />
+                <div style={{ marginTop: 8 }}>
+                  <strong>怎么拿到免费 key：</strong><br />
+                  1. 浏览器打开 <a href="https://ocr.space/ocrapi/freekey" target="_blank" rel="noopener noreferrer" style={{ color: '#2C5282' }}>ocr.space/ocrapi/freekey</a><br />
+                  2. 用邮箱注册（免费）<br />
+                  3. 把邮件里的 key 粘贴到上面，不要发给别人
+                </div>
               </div>
             </div>
           </div>
