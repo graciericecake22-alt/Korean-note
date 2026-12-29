@@ -1873,7 +1873,9 @@ function KoreanNotebook() {
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
-    const date = new Date().toISOString().slice(0, 10);
+    // 用设备当地的日期；toISOString 是 UTC，新加坡早上 8 点前会显示前一天
+    const now = new Date();
+    const date = [now.getFullYear(), now.getMonth() + 1, now.getDate()].map(x => String(x).padStart(2, '0')).join('-');
     a.href = url;
     a.download = nb.id + '-notes-backup-' + date + '.json';
     document.body.appendChild(a);
